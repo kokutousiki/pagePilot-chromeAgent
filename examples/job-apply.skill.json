@@ -1,0 +1,27 @@
+{
+  "schema": "pagepilot.skills.v1",
+  "name": "求职申请示例技能包",
+  "skills": [
+    {
+      "id": "job_apply",
+      "name": "求职申请填写",
+      "icon": "file",
+      "summary": "填写招聘网站的求职申请表，优先处理必填字段并核对经历",
+      "pageTypes": ["form"],
+      "keywords": ["求职", "招聘", "工作申请", "简历"],
+      "playbook": "1. 读取申请表，列出必填项、已有信息和提交按钮。\n2. 缺失信息先询问用户，不编造姓名、经历、证件号或联系方式。\n3. 按页面顺序填写；下拉用 select_option，复选/单选点击关联控件，每填完一组核对当前值。\n4. 提交前把表单摘要展示给用户，确认后再提交；不要重复提交。\n5. 提交后读取页面确认成功或错误，失败时修正一次并向用户报告。",
+      "guardrails": [
+        "不编造工作经历和身份信息。",
+        "提交前必须确认。",
+        "密码、验证码和支付信息不作为普通字段填写。"
+      ],
+      "recommendedTools": [
+        "read_page",
+        "type_text",
+        "select_option",
+        "click_element",
+        "read_page"
+      ]
+    }
+  ]
+}
