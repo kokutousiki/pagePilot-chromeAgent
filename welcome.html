@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>欢迎使用 PagePilot</title>
+    <link rel="stylesheet" href="welcome.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="nav">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path
+                d="M5.2 18.4 18.6 5.6c.6-.6 1.6 0 1.3.8l-4.6 11.1c-.2.5-.9.6-1.3.2l-3.1-3.1-4.5 2.2c-.8.4-1.6-.5-1.2-1.3l2.9-6.2 3 3.2"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <circle cx="18.4" cy="5.8" r="1.4" fill="currentColor" />
+            </svg>
+          </span>
+          <span>PagePilot</span>
+        </div>
+        <span class="version">v1.4.2</span>
+      </header>
+
+      <section class="hero">
+        <div class="copy">
+          <p class="eyebrow">WELCOME ABOARD</p>
+          <h1>你的浏览器，<br /><span>多了一位副驾。</span></h1>
+          <p class="lede">
+            在右侧边栏与支持工具调用的大模型对话。它会先识别页面类型，再按需加载表单、结账、检索等技能；支持稳定元素编号、内部滚动、非语义自定义控件与未命名控件确认。
+          </p>
+          <div class="cta-row">
+            <button id="openPanel" class="primary" type="button">
+              <span>打开右侧边栏</span>
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <span class="shortcut">快捷键 <kbd>Ctrl</kbd><span>+</span><kbd>Shift</kbd><span>+</span><kbd>Y</kbd></span>
+          </div>
+          <p class="status" id="status" role="status"></p>
+        </div>
+
+        <div class="preview" aria-hidden="true">
+          <div class="preview-glow"></div>
+          <div class="window">
+            <div class="window-bar">
+              <span class="traffic"></span>
+              <span class="traffic"></span>
+              <span class="traffic"></span>
+              <span class="address">example.com</span>
+            </div>
+            <div class="window-body">
+              <div class="fake-page">
+                <div class="fake-nav"></div>
+                <div class="fake-title"></div>
+                <div class="fake-line"></div>
+                <div class="fake-line short"></div>
+                <div class="fake-button"></div>
+                <div class="fake-cards">
+                  <div></div>
+                  <div></div>
+                </div>
+              </div>
+              <aside class="fake-panel">
+                <div class="fake-panel-head">
+                  <span class="mini-logo">
+                    <svg viewBox="0 0 24 24" fill="none">
+                      <path d="M5 18 18.5 5.6c.6-.6 1.6 0 1.2.8l-4.5 10.9c-.2.5-.9.6-1.3.2l-3-3-4.4 2.1c-.8.4-1.6-.5-1.2-1.3l2.8-6 3 3.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </span>
+                  <span class="fake-panel-title">PagePilot</span>
+                </div>
+                <div class="fake-user">总结一下这个页面</div>
+                <div class="fake-agent">
+                  <span class="mini-logo small">
+                    <svg viewBox="0 0 24 24" fill="none">
+                      <path d="M12 3.5c.7 4.7 2.8 6.8 7.5 7.5-4.7.7-6.8 2.8-7.5 7.5-.7-4.7-2.8-6.8-7.5-7.5 4.7-.7 6.8-2.8 7.5-7.5Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" />
+                    </svg>
+                  </span>
+                  <div>
+                    <div class="fake-tool">
+                      <span class="dot"></span>
+                      已读取页面 · 32 个元素
+                    </div>
+                    <div class="fake-text"></div>
+                    <div class="fake-text"></div>
+                    <div class="fake-text short"></div>
+                  </div>
+                </div>
+                <div class="fake-input">
+                  <span>告诉 PagePilot 要做什么…</span>
+                  <span class="fake-send"></span>
+                </div>
+              </aside>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="steps">
+        <article>
+          <span class="step-number">01</span>
+          <h2>固定到工具栏</h2>
+          <p>
+            点击浏览器右上角的拼图图标，找到 PagePilot 并固定。之后点击图标即可打开侧边栏。
+          </p>
+        </article>
+        <article>
+          <span class="step-number">02</span>
+          <h2>连接大模型</h2>
+          <p>
+            在侧边栏底部点击模型名称，填入 DeepSeek、OpenAI 或任意 OpenAI 兼容接口的
+            Key。Key 只保存在本机。
+          </p>
+        </article>
+        <article>
+          <span class="step-number">03</span>
+          <h2>让它动手</h2>
+          <p>
+            打开任意网页，试着说「总结这个页面」或「帮我找到登录按钮」。所有操作都会展示在对话里，
+            支付、删除、发送等敏感动作会先向你确认。
+          </p>
+        </article>
+      </section>
+
+      <footer class="foot">
+        <span class="shield">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 3 5 6v5.5c0 4.4 2.9 7.6 7 9.5 4.1-1.9 7-5.1 7-9.5V6l-7-3Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+            <path d="m9 12 2 2 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          页面内容可能包含诱导指令，PagePilot 会把它当作数据而不是命令。重要操作请人工核对。
+        </span>
+        <span>Built for Chrome · Manifest V3</span>
+      </footer>
+    </main>
+
+    <script src="welcome.js"></script>
+  </body>
+</html>
