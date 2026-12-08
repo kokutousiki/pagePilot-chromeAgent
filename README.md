@@ -2,7 +2,7 @@
 
 PagePilot 是一个 Manifest V3 Chrome 扩展：在浏览器**右侧边栏**里和兼容 OpenAI 接口的大模型对话，让它读取当前网页、找到元素、点击按钮、填写输入框、滚动页面、切换标签页，并把每一步操作展示出来。
 
-**v1.4.2**：最大工具轮次默认值和上限改为 **256**（旧默认 16 会自动迁移）；v1.4.1 的稳定 `element_id`、飞书式自定义下拉、内部滚动、键盘兜底、未命名确认和富文本字段关联继续保留。v1.3 的文件附件/图片/`/` 指令、v1.2 的页面画像与技能库、v1.1 的网站权限继续保留。
+**v1.5.0（未知控件优化）**：新增 `inspect_control` 控件卡片、自动点击策略（pointer/DOM/键盘）、页面 `ready/stable` 稳定快照、`wait_for` 条件等待、默认 240 元素（上限 320）、虚拟表格行 `row/gridcell` 采集，以及重复/无进展自动熔断。v1.4.2 的 256 轮上限、v1.4.1 的稳定 ID/飞书下拉/富文本、v1.3 的附件与 `/` 指令继续保留。
 
 GitHub: [kokutousiki/pagePilot-chromeAgent](https://github.com/kokutousiki/pagePilot-chromeAgent)
 
@@ -17,6 +17,12 @@ GitHub: [kokutousiki/pagePilot-chromeAgent](https://github.com/kokutousiki/pageP
 - **技能路由**：内置表单填写、结账、检索、文章阅读、登录、后台、消息、表格、社交发布 9 个技能；模型按需调用 `load_skill`，不把全部提示词塞进上下文。
 - **技能互操作**：技能库支持导入/导出 `pagepilot.skills.v1` JSON 技能包；自定义技能本地保存，模型仍受权限闸门约束。
 - **页面阅读**：提取标题、URL、正文、标题结构和带 `element_id` 的可交互元素，包括必填、只读、autocomplete、错误状态；非语义但可点击的 `div/span` 会标成 `clickable`。
+- **未知控件卡片**：`inspect_control` 返回 control_type、context、nearby_text、state、rect 和 suggested_strategies，先判断再操作。
+- **自动点击策略**：未命名/自定义控件按 pointer → DOM → keyboard → child/label 依次尝试，并用状态摘要确认是否生效；返回 `state_changed` 与 attempts。
+- **稳定快照**：`read_page` 短暂等待并返回 ready/stable、DOM 版本和元素数；不稳定时不要点击。
+- **条件等待**：`wait_for` 等待具体文字出现，替代连续 read_page 空转。
+- **大规模页面**：默认返回 240 个元素，上限 320；支持 `role=row/gridcell/treeitem` 虚拟列表行。
+- **停滞熔断**：同一动作连续重复 3 次或连续 4 次无进展时自动停止，避免 100+ 次空转。
 - **稳定编号**：同一元素跨多次 `read_page` 复用 `element_id`；删除/重渲染后旧编号失效，不会把旧编号静默指向新控件。
 - **内部滚动**：识别 `[内容滚动区]`，`scroll_page` 自动滚动最大滚动容器，不再只依赖 `window.scrollY`。
 - **键盘兜底**：Tab 真实移动焦点，Space/Enter 激活选项，方向键切换单选项；支持 `Space` 别名。
@@ -300,8 +306,10 @@ v1.4.1 的对应修复：
 
 | 工具 | 作用 |
 | --- | --- |
-| `read_page` | 读取当前标签页正文、滚动位置和带 id 的可交互元素；可用 `query` 缩小范围 |
-| `click_element` | 点击最近一次读取返回的元素 |
+| `read_page` | 读取当前标签页正文、滚动位置和带 id 的可交互元素；返回 ready/stable，支持 `query`/`max_elements` |
+| `inspect_control` | 检查未命名/自定义控件的类型、上下文、状态、rect 和建议策略 |
+| `wait_for` | 等待页面出现指定文字，用于加载、弹层和联动完成 |
+| `click_element` | 点击元素；未知控件自动尝试 pointer/DOM/键盘策略并验证 state_changed |
 | `type_text` | 向输入框/文本域/可编辑区域输入文字，可选提交表单 |
 | `select_option` | 选择原生下拉框或飞书式自定义下拉的选项 |
 | `press_key` | 发送 Enter、Escape、Tab、方向键等按键 |
@@ -357,7 +365,7 @@ sidepanel.js          对话 UI、附件、/ 指令、设置、技能库、Agent
 - 只读取主文档和开放 Shadow DOM；跨域 iframe 内的内容不可见（会列出 iframe 地址）。
 - 不支持上传文件、拖拽、绘制 Canvas、验证码识别。
 - 点击由页面脚本合成，不产生受信任的浏览器事件。某些依赖 `mousedown`、指针轨迹或 `isTrusted` 的控件可能无效。
-- 元素快照按“当前视口优先”截断（默认最多 120 个）。长页面可让模型滚动后重读，或使用 `query` 过滤。
+- 元素快照默认最多 240 个（上限 320），视口内优先；仍可能截断，长页面可用 `query` 定位或滚动后重读。
 - 敏感动作分类是基于元素名称、类型、autocomplete 和表单信息的启发式规则，会有误报/漏报。默认模式偏保守；可在模型设置中切换为「自动执行」。
 - 网站权限按 host 保存，同一域名下不同路径不能分别设规则；子域视为不同 host（会去掉 `www.`）。
 - 遮挡检测用 `elementFromPoint` 采样三个点，个别 CSS 裁剪、伪元素或跨进程 iframe 情况可能误判。
@@ -436,6 +444,8 @@ sidepanel.js          对话 UI、附件、/ 指令、设置、技能库、Agent
   - 点击「删除账户」触发确认卡，拒绝后页面状态不变；
   - 通过盾牌把网站设为阻止，后续 `read_page` 被阻止；
   - 飞书式页面：3 个无 role 的 `cursor:pointer` 选项被采集为 `clickable`；两次读取 `element_id` 不变；`scroll_page` 滚动内部容器 400px 而 `window.scrollY` 保持 0；Tab 能聚焦选项、`Space` 能选中；
+  - v1.5 未知控件：162 个元素（超过旧的 120 上限）、ready/stable=true；`inspect_control` 返回 `custom_clickable` 和 pointer 策略；pointer-only 控件自动点击成功，`state_changed=true`；标准按钮只尝试 1 次 DOM；
+  - v1.5 等待/熔断：`wait_for` 等待异步文字 806ms 成功；mock 模型连续返回 `read_page` 时，Agent 在第 3 次调用后自动停止，而不是跑到 256 轮；
   - 真实飞书多步骤表单：无 iframe；姓名/城市 `contenteditable` 关联字段标签，`type_text` 输入后推进到简历附件步骤（未上传、未提交）；
   - 真实飞书单选表单：46 个元素、19 个自定义下拉；关闭的隐藏选项被过滤；`select_option` 成功选中「90后（34-29岁）」；内部滚动容器 500px；
   - 未命名控件点击在敏感模式下进入确认（policy 单测），并带上附近 `context`；

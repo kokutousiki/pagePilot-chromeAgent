@@ -34,6 +34,10 @@
     "[role='searchbox']",
     "[role='switch']",
     "[role='option']",
+    "[role='row']",
+    "[role='gridcell']",
+    "[role='treeitem']",
+    "[role='columnheader']",
     "[tabindex]:not([tabindex='-1'])",
     "summary",
     "label[for]",
@@ -69,6 +73,20 @@
   const elementIdByNode = new WeakMap();
   let nextElementId = 1;
   let snapshotSequence = 0;
+  let mutationVersion = 0;
+
+  try {
+    new MutationObserver(() => {
+      mutationVersion += 1;
+    }).observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true
+    });
+  } catch {
+    // A page that blocks observation still supports snapshots.
+  }
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -477,6 +495,21 @@
       info.heuristic = true;
       if (info.role === "element") info.role = "clickable";
     }
+    if (
+      heuristic ||
+      info.editable ||
+      el.isContentEditable ||
+      info.name === "(未命名)" ||
+      ["combobox", "row", "gridcell", "treeitem"].includes(info.role)
+    ) {
+      const control = describeControl(el);
+      info.control_type = control.control_type;
+      info.affordances = control.affordances;
+      info.suggested_strategies = control.suggested_strategies;
+      if (control.nearby_text) info.nearby_text = control.nearby_text;
+      info.rect = control.rect;
+      info.state = control.state;
+    }
 
     if (el instanceof HTMLInputElement) {
       info.type = el.type;
@@ -590,6 +623,132 @@
     }
   }
 
+  function classifyControl(el) {
+    const tag = el.tagName.toLowerCase();
+    const role = String(el.getAttribute("role") || "").toLowerCase();
+
+    if (
+      el instanceof HTMLSelectElement ||
+      role === "combobox" ||
+      role === "listbox"
+    ) {
+      return "combobox";
+    }
+    if (el instanceof HTMLInputElement) {
+      if (["checkbox", "radio", "switch"].includes(el.type)) return el.type;
+      if (["button", "submit", "reset"].includes(el.type)) return "button";
+      if (el.type !== "hidden") return "text_input";
+    }
+    if (
+      el.isContentEditable ||
+      role === "textbox" ||
+      role === "searchbox"
+    ) {
+      return "text_editor";
+    }
+    if (
+      role === "row" ||
+      tag === "tr" ||
+      (role === "gridcell" && el.closest("[role='grid'], table"))
+    ) {
+      return "table_row";
+    }
+    if (role === "gridcell" || role === "columnheader") return "table_cell";
+    if (role === "treeitem") return "tree_item";
+    if (tag === "canvas") return "canvas";
+    if (tag === "a") return "link";
+    if (tag === "button" || role === "button") return "button";
+    if (role === "checkbox" || role === "radio" || role === "switch") {
+      return role;
+    }
+    if (
+      el.hasAttribute("onclick") ||
+      getComputedStyle(el).cursor === "pointer"
+    ) {
+      return "custom_clickable";
+    }
+    return "unknown";
+  }
+
+  function getNearbyText(el) {
+    const parts = [getElementContext(el)];
+    const parent = el.parentElement;
+    if (parent) {
+      const siblings = [
+        parent.previousElementSibling,
+        el.previousElementSibling,
+        el.nextElementSibling,
+        parent.nextElementSibling
+      ];
+      for (const sibling of siblings) {
+        const text = cleanText(
+          sibling?.innerText || sibling?.textContent || "",
+          80
+        );
+        if (text) parts.push(text);
+      }
+    }
+    const label = el.labels?.[0]?.innerText || el.closest("label")?.innerText;
+    if (label) parts.push(cleanText(label, 80));
+    return Array.from(new Set(parts.filter(Boolean))).join(" · ").slice(0, 240);
+  }
+
+  function getControlState(el) {
+    return {
+      disabled: isDisabled(el),
+      expanded: el.getAttribute("aria-expanded"),
+      selected: el.getAttribute("aria-selected"),
+      checked:
+        el instanceof HTMLInputElement && ["checkbox", "radio"].includes(el.type)
+          ? el.checked
+          : el.getAttribute("aria-checked"),
+      pressed: el.getAttribute("aria-pressed"),
+      value: getElementValue(el).slice(0, 120),
+      focused: document.activeElement === el
+    };
+  }
+
+  function describeControl(el) {
+    const controlType = classifyControl(el);
+    const strategies = {
+      combobox: ["click", "open_dropdown", "keyboard", "select"],
+      text_input: ["click", "focus", "type"],
+      text_editor: ["click", "focus", "type", "keyboard"],
+      button: ["click", "keyboard"],
+      link: ["click", "keyboard"],
+      checkbox: ["click", "keyboard", "check"],
+      radio: ["click", "keyboard", "check"],
+      switch: ["click", "keyboard", "check"],
+      table_row: ["pointer", "click", "keyboard", "inspect"],
+      table_cell: ["click", "inspect"],
+      tree_item: ["pointer", "click", "keyboard"],
+      canvas: ["click_at", "inspect"],
+      custom_clickable: ["pointer", "click", "keyboard", "inspect"],
+      unknown: ["inspect", "pointer", "click", "keyboard"]
+    };
+    const affordances =
+      controlType === "combobox"
+        ? ["click", "open_dropdown", "keyboard", "select"]
+        : controlType === "canvas"
+          ? ["click_at", "inspect"]
+          : strategies[controlType] || ["click", "inspect"];
+    const rect = el.getBoundingClientRect();
+    return {
+      control_type: controlType,
+      affordances,
+      suggested_strategies: strategies[controlType] || ["inspect"],
+      nearby_text: getNearbyText(el),
+      rect: {
+        x: Math.round(rect.x),
+        y: Math.round(rect.y),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height)
+      },
+      state: getControlState(el),
+      shadow: Boolean(el.getRootNode()?.host)
+    };
+  }
+
   function describeTarget(el, elementId = "") {
     const target = {
       element_id: elementId,
@@ -610,6 +769,7 @@
       target.heuristic = true;
       if (target.role === "element") target.role = "clickable";
     }
+    Object.assign(target, describeControl(el));
 
     if (el instanceof HTMLInputElement) {
       target.type = el.type;
@@ -843,7 +1003,10 @@
   }
 
   function buildSnapshot(args = {}) {
-    const maxElements = Math.max(10, Math.min(Number(args.max_elements) || 120, 200));
+    const maxElements = Math.max(
+      10,
+      Math.min(Number(args.max_elements) || 240, 320)
+    );
     const maxText = Math.max(500, Math.min(Number(args.max_text_chars) || 9000, 20000));
     const query = cleanText(args.query, 120).toLowerCase();
     const includeText = args.include_text !== false;
@@ -915,9 +1078,11 @@
       headings: getHeadings(),
       text: pageText,
       elements,
+      element_count: elements.length,
       total_elements: candidates.length,
       elements_truncated: candidates.length > elements.length,
       heuristic_elements: elements.filter((element) => element.heuristic).length,
+      dom_version: mutationVersion,
       iframes: getIframes(),
       scroll_containers: getScrollContainers(),
       signals: getPageSignals()
@@ -1026,6 +1191,148 @@
     }
 
     return { menu, container };
+  }
+
+  function makeFocusable(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    try {
+      if (el.tabIndex < 0) el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+      return document.activeElement === el || el.contains(document.activeElement);
+    } catch {
+      return false;
+    }
+  }
+
+  function clickStateDigest(el) {
+    const popups = Array.from(
+      document.querySelectorAll(
+        "dialog[open], [role='dialog'], [role='listbox'], [role='menu']"
+      )
+    ).filter(isVisible).length;
+    const expanded =
+      el.getAttribute("aria-expanded") ||
+      el.closest("[aria-expanded]")?.getAttribute("aria-expanded") ||
+      "";
+    return JSON.stringify({
+      url: location.href,
+      title: document.title,
+      expanded,
+      selected: el.getAttribute("aria-selected"),
+      checked:
+        el instanceof HTMLInputElement &&
+        ["checkbox", "radio"].includes(el.type)
+          ? el.checked
+          : el.getAttribute("aria-checked"),
+      value: getElementValue(el).slice(0, 80),
+      text: cleanText(el.innerText || el.textContent || "", 80),
+      className: String(el.className || "").slice(0, 120),
+      popups,
+      mutation: mutationVersion
+    });
+  }
+
+  function pointerActivate(el) {
+    const rect = el.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const base = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clientX: x,
+      clientY: y,
+      screenX: x,
+      screenY: y,
+      view: window,
+      button: 0
+    };
+    try {
+      const pointerBase = {
+        ...base,
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true
+      };
+      el.dispatchEvent(new PointerEvent("pointerdown", pointerBase));
+      el.dispatchEvent(new MouseEvent("mousedown", { ...base, buttons: 1 }));
+      el.dispatchEvent(new PointerEvent("pointerup", pointerBase));
+      el.dispatchEvent(new MouseEvent("mouseup", base));
+      el.dispatchEvent(new MouseEvent("click", base));
+    } catch {
+      // Older environments may not construct PointerEvent.
+      el.dispatchEvent(new MouseEvent("mousedown", { ...base, buttons: 1 }));
+      el.dispatchEvent(new MouseEvent("mouseup", base));
+      el.dispatchEvent(new MouseEvent("click", base));
+    }
+  }
+
+  function runClickStrategy(el, strategy) {
+    if (strategy === "dom") {
+      el.click();
+      return;
+    }
+    if (strategy === "keyboard") {
+      if (!makeFocusable(el)) return;
+      const key =
+        el instanceof HTMLInputElement &&
+        ["checkbox", "radio"].includes(el.type)
+          ? " "
+          : "Enter";
+      el.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key,
+          code: key === " " ? "Space" : "Enter",
+          bubbles: true,
+          cancelable: true
+        })
+      );
+      el.dispatchEvent(
+        new KeyboardEvent("keyup", {
+          key,
+          code: key === " " ? "Space" : "Enter",
+          bubbles: true,
+          cancelable: true
+        })
+      );
+      return;
+    }
+    if (strategy === "pointer") {
+      pointerActivate(el);
+      return;
+    }
+    if (strategy === "child") {
+      const child = el.querySelector(
+        "button, a[href], [role='button'], [role='option'], svg, [onclick]"
+      );
+      (child || el.firstElementChild || el).click();
+      return;
+    }
+    if (strategy === "label") {
+      const label =
+        el.closest("label") ||
+        (el.id
+          ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)
+          : null);
+      (label || el).click();
+    }
+  }
+
+  function getClickStrategies(el) {
+    const control = classifyControl(el);
+    if (isInteractive(el) && !["custom_clickable", "table_row", "combobox", "unknown"].includes(control)) {
+      return ["dom"];
+    }
+    if (control === "combobox") {
+      return ["dom", "pointer", "keyboard", "child"];
+    }
+    if (control === "table_row" || control === "tree_item") {
+      return ["pointer", "dom", "keyboard", "child"];
+    }
+    if (control === "table_cell") {
+      return ["pointer", "dom", "child"];
+    }
+    return ["pointer", "dom", "keyboard", "child", "label"];
   }
 
   function isActivationCandidate(el) {
@@ -1260,8 +1567,66 @@
       };
     },
 
-    snapshot(args) {
-      return buildSnapshot(args);
+    async snapshot(args) {
+      let snap = buildSnapshot(args);
+
+      // Empty/partial snapshots during an SPA transition are usually not a
+      // real page state. Give the page one short chance to render before the
+      // model starts clicking.
+      if (args.no_wait !== true && snap.elements.length < 5) {
+        await sleep(400);
+        snap = buildSnapshot(args);
+      }
+
+      if (args.no_wait === true) {
+        snap.ready = document.readyState === "complete";
+        snap.stable = false;
+        snap.pending = !snap.ready;
+        return snap;
+      }
+
+      const signature = snap.elements
+        .map((element) => `${element.id}:${element.name}:${element.role}`)
+        .join("|");
+      const version = mutationVersion;
+      await sleep(120);
+      const refreshed = buildSnapshot(args);
+      const refreshedSignature = refreshed.elements
+        .map((element) => `${element.id}:${element.name}:${element.role}`)
+        .join("|");
+      refreshed.ready = document.readyState === "complete";
+      refreshed.stable =
+        version === mutationVersion && signature === refreshedSignature;
+      refreshed.pending = !refreshed.ready || !refreshed.stable;
+      refreshed.dom_version = mutationVersion;
+      return refreshed;
+    },
+
+    async wait_for(args) {
+      const text = cleanText(args.text, 200);
+      if (!text) throw new Error("请提供要等待的页面文字。");
+      const timeout = Math.max(
+        500,
+        Math.min(Number(args.timeout_ms) || 4000, 15000)
+      );
+      const started = Date.now();
+      while (Date.now() - started < timeout) {
+        const body = document.body?.innerText || "";
+        if (body.includes(text)) {
+          return {
+            found: true,
+            text,
+            elapsed_ms: Date.now() - started,
+            url: location.href
+          };
+        }
+        await sleep(200);
+      }
+      const error = new Error(
+        `等待「${text}」超时（${timeout}ms）。请 read_page 检查当前页面状态。`
+      );
+      error.code = "WAIT_TIMEOUT";
+      throw error;
     },
 
     inspect(args) {
@@ -1317,18 +1682,61 @@
         );
       }
 
+      const control = describeControl(el);
+      const strategies = getClickStrategies(el);
+      // Prepare focus before measuring state so a focus ring/tabindex change is
+      // not mistaken for a successful click. Let MutationObserver callbacks
+      // flush before taking the baseline.
+      makeFocusable(el);
+      await sleep(50);
+      const before = clickStateDigest(el);
+      const attempts = [];
+      let changed = false;
+      let usedStrategy = "";
+
+      for (const strategy of strategies) {
+        try {
+          runClickStrategy(el, strategy);
+        } catch (error) {
+          attempts.push({
+            strategy,
+            changed: false,
+            error: error?.message || String(error)
+          });
+          continue;
+        }
+
+        await sleep(240);
+        const after = clickStateDigest(el);
+        const didChange = after !== before;
+        attempts.push({ strategy, changed: didChange });
+        if (didChange) {
+          changed = true;
+          usedStrategy = strategy;
+          break;
+        }
+      }
+
       flashTarget(el);
-      el.focus?.({ preventScroll: true });
-      el.click();
 
       return {
         ok: true,
-        message: `已点击 [${elementId}] ${role}「${name}」。`,
+        message: changed
+          ? `已点击 [${elementId}] ${role}「${name}」，策略 ${usedStrategy} 观察到页面变化。`
+          : `已点击 [${elementId}] ${role}「${name}」，但未观察到状态变化（尝试：${attempts
+              .map((item) => item.strategy)
+              .join(" → ")}）。`,
         element_id: elementId,
         name,
         role,
+        control_type: control.control_type,
+        state_changed: changed,
+        strategy: usedStrategy,
+        attempts,
         url: location.href,
-        note: "点击已触发，页面可能正在更新；请重新读取页面确认结果。"
+        note: changed
+          ? "点击已触发，页面可能正在更新；请重新读取页面确认结果。"
+          : "没有观察到状态变化。请用 inspect_control 检查控件，或 wait_for 等页面更新；不要连续重复点击。"
       };
     },
 
@@ -1421,19 +1829,28 @@
         }
       }
 
+      const normalizeValue = (value) =>
+        String(value || "").replace(/\u200b/g, "").replace(/\s+/g, " ").trim();
+      const actual = el.isContentEditable ? el.innerText : el.value;
+      const verified =
+        normalizeValue(actual) === normalizeValue(text) ||
+        normalizeValue(actual).includes(normalizeValue(text).slice(0, 80));
       const submitted = Boolean(args.submit) ? pressEnter(el) : false;
 
       return {
         ok: true,
-        message: `已在 [${elementId}]「${getElementName(el)}」输入 ${text.length} 个字符${submitted ? "并尝试提交" : ""}。`,
+        message: `已在 [${elementId}]「${getElementName(el)}」输入 ${text.length} 个字符${submitted ? "并尝试提交" : ""}${verified ? "" : "，但读回值与输入不一致"}。`,
         element_id: elementId,
         name: getElementName(el),
         typed_length: text.length,
         submitted,
+        verified,
         sensitive: el instanceof HTMLInputElement && el.type === "password",
-        note: submitted
-          ? "输入已提交，请重新读取页面确认结果。"
-          : "文字已填入，尚未提交。"
+        note: verified
+          ? submitted
+            ? "输入已提交，请重新读取页面确认结果。"
+            : "文字已填入，尚未提交。"
+          : "编辑器没有同步输入内容。请 inspect_control 后换输入策略，不要重复输入同一段文字。"
       };
     },
 

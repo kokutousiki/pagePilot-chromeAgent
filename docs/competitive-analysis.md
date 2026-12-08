@@ -313,6 +313,15 @@
 - **v1.4.1 真实页面修正**：飞书富文本 `contenteditable` 需要用编辑管线写入并等待表单 debounce；飞书自定义下拉需要指向触发器、过滤关闭状态的隐藏选项，由 `select_option` 打开并选择。真实多步骤表单验证到简历附件步骤，真实单选表单验证选中「90后」。
 - 这轮不重新评分：修复的是可操作性/成熟度缺陷，不是新增竞品能力。
 
+### v1.5 未知控件与长任务（工程优化）
+
+- **控件卡片**：`inspect_control` 返回 `control_type/context/nearby_text/state/rect/suggested_strategies`，不再让模型只看 `(未命名)`。
+- **自动策略**：未命名控件按 pointer → DOM → keyboard → child/label 尝试，并用状态摘要判断 `state_changed`。
+- **页面稳定**：`read_page` 返回 `ready/stable`，空页面短暂等待；新增 `wait_for` 条件等待。
+- **大页面**：默认 240 元素（上限 320），增加 `role=row/gridcell/treeitem`。
+- **防空转**：同一调用重复 3 次或连续 4 次无进展自动熔断，而不是跑满 256 轮。
+- 仍未覆盖：closed shadow DOM、跨域 iframe、canvas 内部坐标；下一步是 CDP trusted click/AX tree。
+
 ## 7. 下一轮 RSI backlog
 
 按影响/成本排序：
