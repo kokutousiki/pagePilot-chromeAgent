@@ -424,6 +424,17 @@ sidepanel.js          对话 UI、附件、/ 指令、设置、技能库、Agent
 **飞书表单的选项还是读不到怎么办？**
 先看 `read_page` 是否返回 `[内容滚动区]` 和 `clickable` 选项。如果正文有「+1/0/−1」但元素列表仍没有，通常是跨域 iframe、closed Shadow DOM 或 canvas：当前只读主文档，属于已知边界。不要再让模型盲点未命名按钮，改为手动选择，或提供可公开访问的链接让我按实际 DOM 定位。
 
+## BrowserGym benchmark 版
+
+仓库新增了独立的 BrowserGym 适配包：[benchmarks/browsergym](benchmarks/browsergym/README.md)。
+
+- 不加载 Chrome 扩展，直接使用 BrowserGym 的 AXTree/`bid` 和官方 action set
+- 复用 PagePilot 的 prompt、技能策略、预算和停滞控制
+- 支持 `click/fill/select_option/press_key/scroll/goto/go_back/tab/report_infeasible/send_msg_to_user/noop`
+- 附带 ST-WebAgentBench SuiteCRM runner 和 14 项纯函数/agent 解析测试
+
+它不是扩展运行时的替代品，而是可复现的 benchmark harness；扩展本体仍是 v1.5.0。
+
 ## 开发与验证
 
 - 扩展为原生 HTML/CSS/JS，无外部依赖、无远程代码、无构建步骤。
