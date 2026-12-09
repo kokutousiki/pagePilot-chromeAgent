@@ -75,6 +75,18 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(messages[1]["role"], "user")
         self.assertIn("BrowserGym", messages[0]["content"])
 
+    def test_history_is_included(self):
+        prompt = build_user_prompt(
+            {"goal": "x", "axtree": AXTREE},
+            history=[
+                {"action": "click('2')", "error": ""},
+                {"action": "fill('3', 'Alice')", "error": ""},
+            ],
+        )
+        self.assertIn("click('2')", prompt)
+        self.assertIn("fill('3', 'Alice')", prompt)
+        self.assertIn("最近动作", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

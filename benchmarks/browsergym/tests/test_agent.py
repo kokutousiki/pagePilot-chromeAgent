@@ -52,6 +52,33 @@ class AgentTests(unittest.TestCase):
         action = agent.get_action({"goal": "x", "axtree": {"role": "RootWebArea", "name": "x", "bid": "1"}})
         self.assertEqual(action, "noop()")
         self.assertTrue(agent.last_llm_output["error"])
+        self.assertEqual(agent.last_llm_output["attempts"], 2)
+
+    def test_parse_retry_can_recover(self):
+        agent = PagePilotBenchAgent(api_key="test")
+
+        class RetryClient(FakeClient):
+            def __init__(self):
+                self.calls = 0
+                self.chat = SimpleNamespace(completions=self)
+
+            def create(self, **kwargs):
+                self.calls += 1
+                content = "not an action" if self.calls == 1 else 'click("9")'
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+                    usage=None,
+                )
+
+        client = RetryClient()
+        agent.client = client
+        action = agent.get_action(
+            {"goal": "x", "axtree": {"role": "RootWebArea", "name": "x", "bid": "1"}}
+        )
+        self.assertEqual(action, "click('9')")
+        self.assertEqual(client.calls, 2)
+        self.assertEqual(agent.last_llm_output["attempts"], 2)
+        self.assertIsNone(agent.last_llm_output["error"])
 
 
 if __name__ == "__main__":

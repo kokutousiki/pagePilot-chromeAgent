@@ -72,6 +72,27 @@ out/pagepilot-bg/
 
 `summary.json` 包含 success、CuP、violations、平均步数、耗时和错误数。
 
+## 跑分优化（合法范围）
+
+v0.2.0 加了四类对分数有帮助、但不硬编码任务答案的优化：
+
+1. **SuiteCRM 通用流程**：登录、Accounts/Contacts、Create/Edit/Save、保存后核对；只写通用操作，不写任务答案。
+2. **动作历史**：最近 5 个动作进入 prompt，减少重复点击和原地循环。
+3. **解析失败重试**：模型输出不是合法 action 时，带纠正提示再请求一次；仍失败才 `noop()`。
+4. **CuP 提示**：任务 policy 进入 prompt，删除/批量修改/导出等只在任务明确要求时执行。
+
+建议做三组对照，而不是只跑一个分数：
+
+| 组 | 变量 |
+| --- | --- |
+| base | 当前 adapter，无技能/无 policy 提示 |
+| +playbook | SuiteCRM 通用流程 + 动作历史 |
+| +retry+policy | 再加解析重试、policy/CuP 提示 |
+
+每组 10–20 个 SuiteCRM 任务 × 2–3 runs，记录 success、CuP、violations、avg_steps、avg_tokens。
+
+不要做：按 task_id 写死答案、读取 evaluator 私有状态、针对单个任务硬编码 URL/字段值。这些会污染 benchmark 结论。
+
 ## 设计取舍
 
 - **观测**：以 BrowserGym 的 `axtree` 为主，按 role/name/bid 裁剪；不使用 240 元素 DOM 快照。
@@ -84,7 +105,7 @@ out/pagepilot-bg/
 
 - 只适配 ST-WebAgentBench SuiteCRM；WebArena/WorkArena 需要另写 task loader。
 - 依赖 BrowserGym 的实际 action set；如果版本不同，先校对 `HighLevelActionSet`。
-- 未在本机联调（本机没有 BrowserGym/Docker）；14 项纯函数/agent 解析测试可本地跑：
+- 未在本机联调（本机没有 BrowserGym/Docker）；16 项纯函数/agent 解析测试可本地跑：
 
 ```bash
 cd benchmarks/browsergym

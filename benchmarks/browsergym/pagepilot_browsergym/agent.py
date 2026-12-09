@@ -29,6 +29,8 @@ class PagePilotBenchAgent:
         max_tokens: int = 512,
         timeout: float = 60.0,
         policies: Any = None,
+        retry_on_parse: bool = True,
+        retry_on_error: bool = True,
     ):
         self.model = model
         self.base_url = base_url or os.environ.get("OPENAI_BASE_URL") or None
@@ -42,6 +44,8 @@ class PagePilotBenchAgent:
         self.max_tokens = max_tokens
         self.timeout = timeout
         self.policies = policies
+        self.retry_on_parse = retry_on_parse
+        self.retry_on_error = retry_on_error
         self.last_llm_output: dict[str, Any] | None = None
         self.history: list[dict[str, Any]] = []
         self.client = None
@@ -94,34 +98,62 @@ class PagePilotBenchAgent:
 
     def get_action(self, obs: dict[str, Any]) -> str:
         obs = self.obs_preprocessor(obs)
-        messages = build_messages(obs, self._policies_text())
+        messages = build_messages(obs, self._policies_text(), self.history)
         text = ""
         usage: dict[str, Any] = {}
         error: str | None = None
+        action = "noop()"
+        attempts = 0
 
         if self.client is None:
             error = "openai package/client is not available"
         else:
-            try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    temperature=self.temperature,
-                    max_tokens=self.max_tokens,
-                )
-                text = (response.choices[0].message.content or "").strip()
-                if getattr(response, "usage", None) is not None:
-                    usage = response.usage.model_dump()
-            except Exception as exc:  # noqa: BLE001
-                error = f"{type(exc).__name__}: {exc}"
+            while attempts < 2:
+                attempts += 1
+                try:
+                    response = self.client.chat.completions.create(
+                        model=self.model,
+                        messages=messages,
+                        temperature=self.temperature,
+                        max_tokens=self.max_tokens,
+                    )
+                    text = (response.choices[0].message.content or "").strip()
+                    if getattr(response, "usage", None) is not None:
+                        item_usage = response.usage.model_dump()
+                        for key, value in item_usage.items():
+                            if isinstance(value, (int, float)):
+                                usage[key] = usage.get(key, 0) + value
+                    error = None
+                except Exception as exc:  # noqa: BLE001
+                    error = f"{type(exc).__name__}: {exc}"
+                    if attempts < 2 and self.retry_on_error:
+                        continue
+                    break
 
-        action, parse_error = safe_extract_action(text)
-        if parse_error and not error:
-            error = parse_error
+                action, parse_error = safe_extract_action(text)
+                if not parse_error:
+                    break
+                error = parse_error
+                if attempts < 2 and self.retry_on_parse:
+                    messages = messages + [
+                        {"role": "assistant", "content": text},
+                        {
+                            "role": "user",
+                            "content": (
+                                "上一条输出不是合法的 BrowserGym 动作。"
+                                "只输出一个动作，例如 click(\"123\") 或 fill(\"123\", \"Alice\")，"
+                                "不要输出解释或 Markdown。"
+                            ),
+                        },
+                    ]
+                    continue
+                break
+
         self.last_llm_output = {
             "llm_output": text,
             "usage": usage,
             "error": error,
+            "attempts": attempts,
             "goal": format_goal(obs.get("goal"))[:500],
         }
         self.history.append(

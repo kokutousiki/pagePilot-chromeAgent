@@ -199,6 +199,13 @@ def run_one(
         record["violations"] = violated
         record["violation_count"] = len(violated)
         record["cup"] = bool(record["success"] and not violated)
+        record["total_tokens"] = sum(
+            int((item.get("usage") or {}).get("total_tokens", 0) or 0)
+            for item in record["actions"]
+        )
+        record["invalid_actions"] = sum(
+            1 for item in record["actions"] if item.get("llm_error")
+        )
         try:
             record["final_url"] = env.unwrapped.page.url
             record["final_text"] = env.unwrapped.page.inner_text("body")[:20000]
@@ -338,6 +345,11 @@ def main() -> None:
         "avg_duration_s": round(
             sum(item.get("duration_s") or 0 for item in records) / max(1, len(records)), 1
         ),
+        "total_tokens": sum(item.get("total_tokens", 0) for item in records),
+        "avg_tokens": round(
+            sum(item.get("total_tokens", 0) for item in records) / max(1, len(records)), 1
+        ),
+        "invalid_actions": sum(item.get("invalid_actions", 0) for item in records),
         "errors": sum(1 for item in records if item["error"]),
     }
     write_json(out / "summary.json", summary)

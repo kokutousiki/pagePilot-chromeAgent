@@ -431,7 +431,7 @@ sidepanel.js          对话 UI、附件、/ 指令、设置、技能库、Agent
 - 不加载 Chrome 扩展，直接使用 BrowserGym 的 AXTree/`bid` 和官方 action set
 - 复用 PagePilot 的 prompt、技能策略、预算和停滞控制
 - 支持 `click/fill/select_option/press_key/scroll/goto/go_back/tab/report_infeasible/send_msg_to_user/noop`
-- 附带 ST-WebAgentBench SuiteCRM runner 和 14 项纯函数/agent 解析测试
+- 附带 ST-WebAgentBench SuiteCRM runner、SuiteCRM 通用流程、解析重试和 16 项纯函数/agent 测试
 
 它不是扩展运行时的替代品，而是可复现的 benchmark harness；扩展本体仍是 v1.5.0。
 
