@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pagepilot-browsergym"
-version = "0.2.0"
+version = "0.4.0"
 description = "PagePilot BrowserGym benchmark adapter"
 requires-python = ">=3.10"
 dependencies = ["openai>=1.40"]

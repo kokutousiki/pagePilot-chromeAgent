@@ -39,7 +39,18 @@ class ActionTests(unittest.TestCase):
 
     def test_unknown_action_is_rejected(self):
         with self.assertRaises(ActionParseError):
-            extract_action("press('Enter')")
+            extract_action("open_the_pod_bay_door('x')")
+
+    def test_real_browsergym_action_names(self):
+        # BrowserGym's real names are press / tab_close / answer; the old
+        # press_key / close_tab spellings are normalized instead of rejected.
+        self.assertEqual(extract_action("press('Enter')"), "press('Enter')")
+        self.assertEqual(extract_action("press_key('Enter')"), "press('Enter')")
+        self.assertEqual(extract_action("close_tab()"), "tab_close()")
+        self.assertEqual(
+            extract_action('answer("Task completed.")'),
+            "answer('Task completed.')",
+        )
 
     def test_multiple_or_freeform_code_is_rejected(self):
         with self.assertRaises(ActionParseError):

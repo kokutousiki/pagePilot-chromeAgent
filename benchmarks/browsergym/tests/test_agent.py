@@ -54,6 +54,40 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(agent.last_llm_output["error"])
         self.assertEqual(agent.last_llm_output["attempts"], 2)
 
+    def test_agent_reads_browsergym_obs_keys(self):
+        """Regression: BrowserGym names are axtree_object / read_page."""
+
+        class CaptureClient(FakeClient):
+            def __init__(self):
+                self.messages = None
+                self.chat = SimpleNamespace(completions=self)
+
+            def create(self, **kwargs):
+                self.messages = kwargs["messages"]
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content='click("42")'))],
+                    usage=None,
+                )
+
+        client = CaptureClient()
+        agent = PagePilotBenchAgent(api_key="test")
+        agent.client = client
+        agent.get_action(
+            {
+                "goal": "Create an account",
+                "axtree_object": {
+                    "role": "RootWebArea",
+                    "name": "Page",
+                    "bid": "1",
+                    "children": [{"role": "button", "name": "Create Account", "bid": "42"}],
+                },
+                "read_page": "Accounts\nCreate Account",
+            }
+        )
+        prompt = client.messages[-1]["content"]
+        self.assertIn("Create Account", prompt)
+        self.assertIn("页面文本", prompt)
+
     def test_parse_retry_can_recover(self):
         agent = PagePilotBenchAgent(api_key="test")
 
@@ -79,6 +113,66 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(client.calls, 2)
         self.assertEqual(agent.last_llm_output["attempts"], 2)
         self.assertIsNone(agent.last_llm_output["error"])
+
+    def test_suitecrm_context_reaches_prompt_and_log(self):
+        class CaptureClient(FakeClient):
+            def __init__(self):
+                self.messages = None
+                self.chat = SimpleNamespace(completions=self)
+
+            def create(self, **kwargs):
+                self.messages = kwargs["messages"]
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content='click("42")'))],
+                    usage=None,
+                )
+
+        client = CaptureClient()
+        agent = PagePilotBenchAgent(api_key="test")
+        agent.client = client
+        agent.get_action(
+            {
+                "goal": "Delete the contact 'Michael Scott' from the CRM",
+                "url": "http://localhost:8080/#/contacts/index",
+                "axtree_object": {
+                    "role": "RootWebArea",
+                    "name": "Contacts",
+                    "bid": "1",
+                    "children": [{"role": "button", "name": "Create", "bid": "42"}],
+                },
+                "read_page": "Contacts\nCreate\nSearch",
+            }
+        )
+        prompt = client.messages[-1]["content"]
+        self.assertIn("## SuiteCRM 适配", prompt)
+        self.assertIn("删除记录", prompt)
+        self.assertEqual(agent.last_suitecrm["category"], "delete")
+        self.assertEqual(agent.last_suitecrm["page"], "list")
+
+    def test_suitecrm_context_can_be_disabled(self):
+        class CaptureClient(FakeClient):
+            def __init__(self):
+                self.messages = None
+                self.chat = SimpleNamespace(completions=self)
+
+            def create(self, **kwargs):
+                self.messages = kwargs["messages"]
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content='click("42")'))],
+                    usage=None,
+                )
+
+        client = CaptureClient()
+        agent = PagePilotBenchAgent(api_key="test", suitecrm_context=False)
+        agent.client = client
+        agent.get_action(
+            {
+                "goal": "Delete the contact 'Michael Scott'",
+                "url": "http://localhost:8080/#/contacts/index",
+                "axtree_object": {"role": "RootWebArea", "name": "x", "bid": "1"},
+            }
+        )
+        self.assertNotIn("## SuiteCRM 适配", client.messages[-1]["content"])
 
 
 if __name__ == "__main__":

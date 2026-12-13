@@ -2,6 +2,8 @@
 
 PagePilot 是一个 Manifest V3 Chrome 扩展：在浏览器**右侧边栏**里和兼容 OpenAI 接口的大模型对话，让它读取当前网页、找到元素、点击按钮、填写输入框、滚动页面、切换标签页，并把每一步操作展示出来。
 
+**v1.6.0（可验证任务与工作流记忆）**：新增 `define_task` 任务契约与 `check_task` 逐项校验——多步任务先把“完成”写成可验证条件，全部 PASS 才算完成；通过校验的任务会被抽象成带 `{{变量}}` 的工作流，按站点、路径、页面类型和目标相似度检索，下次用 `load_workflow` 复用。只保存控件描述与变量名，不保存输入内容；工作流只是文本步骤，每步仍走权限闸门。保留 v1.5 的 `inspect_control`、稳定快照、`wait_for` 与熔断。
+
 **v1.5.0（未知控件优化）**：新增 `inspect_control` 控件卡片、自动点击策略（pointer/DOM/键盘）、页面 `ready/stable` 稳定快照、`wait_for` 条件等待、默认 240 元素（上限 320）、虚拟表格行 `row/gridcell` 采集，以及重复/无进展自动熔断。v1.4.2 的 256 轮上限、v1.4.1 的稳定 ID/飞书下拉/富文本、v1.3 的附件与 `/` 指令继续保留。
 
 GitHub: [kokutousiki/pagePilot-chromeAgent](https://github.com/kokutousiki/pagePilot-chromeAgent)
@@ -12,10 +14,12 @@ GitHub: [kokutousiki/pagePilot-chromeAgent](https://github.com/kokutousiki/pageP
 
 - **右侧边栏对话**：不遮挡页面，对话、工具调用、执行状态都在右列。
 - **文件附件**：文本/代码/CSV 直接进入上下文；图片可选开启视觉输入，自动压缩；支持点击、拖拽、粘贴。
-- **`/` 指令面板**：`/new`、`/file`、`/skills`、`/settings`、`/stop`，以及 `/form`、`/search`、`/article` 等技能指令。
+- **`/` 指令面板**：`/new`、`/file`、`/skills`、`/workflows`、`/settings`、`/stop`，以及 `/form`、`/search`、`/article` 等技能指令。
 - **页面类型识别**：`read_page` 返回页面画像、置信度、依据和建议技能；模型先判断页面，再决定流程。
 - **技能路由**：内置表单填写、结账、检索、文章阅读、登录、后台、消息、表格、社交发布 9 个技能；模型按需调用 `load_skill`，不把全部提示词塞进上下文。
 - **技能互操作**：技能库支持导入/导出 `pagepilot.skills.v1` JSON 技能包；自定义技能本地保存，模型仍受权限闸门约束。
+- **可验证完成**：多步任务先 `define_task` 定义 1–6 条完成条件（成功提示、结果 URL、字段值、控件出现/消失），完成前 `check_task` 逐项 PASS/FAIL 并给出证据；未通过时不会把“应该完成了”当结论。
+- **工作流记忆**：通过校验的任务自动抽象成带 `{{变量}}` 的步骤，按站点/路径/页面类型/目标相似度召回；`load_workflow` 只把步骤放进上下文，不自动执行，变量缺失会先问你。可在技能库里查看/删除，或关闭学习。
 - **页面阅读**：提取标题、URL、正文、标题结构和带 `element_id` 的可交互元素，包括必填、只读、autocomplete、错误状态；非语义但可点击的 `div/span` 会标成 `clickable`。
 - **未知控件卡片**：`inspect_control` 返回 control_type、context、nearby_text、state、rect 和 suggested_strategies，先判断再操作。
 - **自动点击策略**：未命名/自定义控件按 pointer → DOM → keyboard → child/label 依次尝试，并用状态摘要确认是否生效；返回 `state_changed` 与 attempts。
@@ -53,7 +57,7 @@ GitHub: [kokutousiki/pagePilot-chromeAgent](https://github.com/kokutousiki/pageP
 | --- | --- |
 | ![欢迎状态](docs/welcome.png) | ![模型设置](docs/settings.png) |
 
-竞品对比与两轮 RSI 迭代记录见 [docs/competitive-analysis.md](docs/competitive-analysis.md)。
+竞品对比与 RSI 迭代记录见 [docs/competitive-analysis.md](docs/competitive-analysis.md)，v1.6 的研究项目改造见 [docs/rsi-v1.6-workflow-memory.md](docs/rsi-v1.6-workflow-memory.md)。
 
 首次安装还会打开一个介绍页：
 
@@ -430,22 +434,24 @@ sidepanel.js          对话 UI、附件、/ 指令、设置、技能库、Agent
 
 - 不加载 Chrome 扩展，直接使用 BrowserGym 的 AXTree/`bid` 和官方 action set
 - 复用 PagePilot 的 prompt、技能策略、预算和停滞控制
-- 支持 `click/fill/select_option/press_key/scroll/goto/go_back/tab/report_infeasible/send_msg_to_user/noop`
-- 附带 ST-WebAgentBench SuiteCRM runner、SuiteCRM 通用流程、解析重试和 16 项纯函数/agent 测试
+- 支持 `click/fill/select_option/press/scroll/goto/go_back/tab/report_infeasible/send_msg_to_user/answer/noop`
+- **v0.4 SuiteCRM 适配**：任务画像（12 类 CRM 工作流）+ 页面状态（hash/legacy 路由）+ 下一步 playbook + 达标同意消息；`--groups/--categories/--limit-per-category/--list-tasks` 选任务，`--suitecrm-context on|off` 做消融，summary 按类别/ tier 拆分
+- 附带 ST-WebAgentBench SuiteCRM runner、`answer` 完成动作、`read_page` 可见文本、政策闸门（`--guard off/soft/strict`）和 156 项纯函数/agent/runner 测试；说明见 [benchmarks/browsergym/SUITECRM.md](benchmarks/browsergym/SUITECRM.md) 与 [OPTIMIZATION.md](benchmarks/browsergym/OPTIMIZATION.md)
 
-它不是扩展运行时的替代品，而是可复现的 benchmark harness；扩展本体仍是 v1.5.0。
+它不是扩展运行时的替代品，而是可复现的 benchmark harness；扩展本体见 v1.6.0。
 
 ## 开发与验证
 
 - 扩展为原生 HTML/CSS/JS，无外部依赖、无远程代码、无构建步骤。
 - 图标由 `scripts/make_icons.py` 生成（Pillow）。
-- 纯函数单元测试：
+- 纯函数与集成测试：
   ```bash
-  node --test tests/skills.test.mjs tests/policy.test.mjs tests/config.test.mjs
+  node --test tests/
   ```
-  覆盖最大轮次默认/上限 256、4–256 边界、旧默认 16 迁移和非法值回退。
+  （如果沙箱禁止子进程、报 `spawn EPERM`，改为逐个执行 `node tests/xxx.test.mjs`，结果相同。）
+  覆盖技能分类/技能包校验、站点权限与敏感动作、设置迁移、任务契约归一化与判定、工作流归纳/去重/检索/淘汰、Agent 收尾时的学习闸门，以及“契约失败→通过→学习→召回→加载”的端到端链路（假 content script + 假 `chrome.tabs`）。共 55 项。
 - 已用 **Chrome for Testing 151** 加载验证，并用本地模拟 OpenAI 服务完成端到端测试：
-  - `/` 面板列出 5 个本地指令 + 9 个技能；`/skills` 可打开技能库；`/form` 选中后输入技能指令；
+  - `/` 面板列出 6 个本地指令 + 9 个技能；`/skills` 可打开技能库；`/workflows` 可查看工作流记忆；`/form` 选中后输入技能指令；
   - 附加 `profile.txt` 后发送 `/form ...`，API 请求包含 `[用户指令]`、`form_fill` 和 `[用户附件]`；用户气泡显示技能与附件；
   - 图片在未开启视觉时被拒绝；开启「发送图片附件」后，API 收到 `image_url` 内容块，`pp_chat_v1` 不保存 data URL；
   - 文档表单页 → 页面画像「表单/申请页」→ `load_skill(form_fill)` → 填写姓名/邮箱/城市/条款/简介 → 保存草稿 → 再次读取；
@@ -463,7 +469,10 @@ sidepanel.js          对话 UI、附件、/ 指令、设置、技能库、Agent
   - 被浮层覆盖的按钮不触发点击，正常按钮成功并显示操作高亮；
   - 设置保存、对话持久化、工具详情折叠/展开。
 - 重新加载扩展：`chrome://extensions` 中点击 PagePilot 卡片上的刷新按钮，然后刷新目标网页（页面脚本也需要刷新）。
-- 竞品对比、加权评分与两轮 RSI 记录：[docs/competitive-analysis.md](docs/competitive-analysis.md)。
+- 竞品对比、加权评分与 v1.1–v1.6 RSI 记录：[docs/competitive-analysis.md](docs/competitive-analysis.md)。
+- v1.6 读 AWM / WorkArena-L1 / WebVoyager 后的 RSI 记录（机制、差距、实现、验证与实验协议）：[docs/rsi-v1.6-workflow-memory.md](docs/rsi-v1.6-workflow-memory.md)。
+- 浏览器 Agent 标准 benchmark 与基线分数速查（WebArena / WebVoyager / Online-Mind2Web / ClawBench / WorkArena 等）：[docs/browser-agent-baselines-2026-12.md](docs/browser-agent-baselines-2026-12.md)。
+- BrowserGym 专文：统一 harness 的观测/动作接口、同 harness 切片分数与 `benchmarks/browsergym/` adapter 现状：[docs/browsergym-baseline-2026-12.md](docs/browsergym-baseline-2026-12.md)。
 - v1.4.1 真实飞书回归：稳定编号/非语义控件/内部滚动/键盘兜底/自定义下拉/富文本输入；`tests/policy.test.mjs` 覆盖未命名控件确认。
 - 简历项目描述：[docs/resume-project.md](docs/resume-project.md)。
 
@@ -479,12 +488,14 @@ lib/agent.js           Agent 循环、提示词、历史管理
 lib/api.js             OpenAI 兼容流式客户端
 lib/tools.js           工具定义、页面快照、技能工具、浏览执行
 lib/skills.js          页面分类、技能路由、技能包校验
+lib/contract.js        任务契约、声明式完成校验
+lib/workflows.js       工作流归纳、变量抽象、检索与淘汰
 lib/policy.js          网站权限、风险分类、确认策略
-lib/config.js          模型预设、网站规则、自定义技能存储
+lib/config.js          模型预设、网站规则、自定义技能/工作流存储
 lib/markdown.js        安全的轻量 Markdown 渲染
-tests/                 纯函数单元测试（skills/policy）
+tests/                 纯函数与集成测试（skills/policy/config/contract/workflows/tools/agent）
 examples/              可导入的技能包示例
 icons/                 扩展图标
-docs/                  界面截图（含指令/附件）与竞品分析
+docs/                  界面截图、竞品对比与 RSI 记录
 scripts/make_icons.py  图标生成脚本
 ```

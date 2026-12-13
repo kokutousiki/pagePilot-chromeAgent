@@ -2719,6 +2719,25 @@ a {
   color: var(--accent);
 }
 
+.skill-source.is-workflow {
+  background: var(--ok-soft, var(--accent-soft));
+  color: var(--ok, var(--accent));
+}
+
+.workflow-section {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--line);
+}
+
+.workflow-intro {
+  margin-bottom: 0;
+}
+
+.skill-item.is-workflow {
+  border-style: dashed;
+}
+
 .skill-item-summary {
   margin-top: 2px;
   color: var(--muted);

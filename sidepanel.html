@@ -330,6 +330,14 @@
               <input id="inputSendImages" type="checkbox" />
               <span class="toggle-track" aria-hidden="true"></span>
             </label>
+            <label class="toggle-field">
+              <span class="toggle-copy">
+                <strong>从成功任务学习工作流</strong>
+                <small>完成校验全部通过后，把步骤抽象成可复用工作流；只保存控件描述和变量名，不保存输入内容。</small>
+              </span>
+              <input id="inputLearnWorkflows" type="checkbox" />
+              <span class="toggle-track" aria-hidden="true"></span>
+            </label>
             <button class="btn btn-secondary skill-settings-btn" id="btnOpenSkills" type="button">
               <svg class="icon" aria-hidden="true"><use href="#i-spark"></use></svg>
               <span>管理技能库</span>
@@ -474,6 +482,17 @@
             />
           </div>
 
+          <div class="workflow-section">
+            <div class="skill-library-intro workflow-intro">
+              <div>
+                <strong>工作流记忆</strong>
+                <small>只从通过完成校验（check_task 全部 PASS）的任务学习；保存控件步骤与 {{变量}}，不保存你输入的内容。</small>
+              </div>
+              <span class="skill-count" id="workflowCount">0</span>
+            </div>
+            <div class="skills-list" id="workflowList"></div>
+          </div>
+
           <div class="security-note">
             <svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>
             <p>
@@ -484,7 +503,7 @@
 
         <footer class="dialog-foot">
           <button class="btn btn-secondary" id="btnCloseSkillsFooter" type="button">关闭</button>
-          <span class="skill-schema-hint">pagepilot.skills.v1</span>
+          <span class="skill-schema-hint">pagepilot.skills.v1 · workflows.v1</span>
         </footer>
       </div>
     </dialog>

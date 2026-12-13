@@ -48,6 +48,13 @@ test("blocked site blocks reading and actions", () => {
   });
   assert.equal(read.blocked, true);
 
+  const verify = assessToolGate({
+    tool: "check_task",
+    site: "example.com",
+    siteRules: { "example.com": "block" }
+  });
+  assert.equal(verify.blocked, true, "check_task reads the page, so it must obey blocks");
+
   const click = assessToolGate({
     tool: "click_element",
     site: "example.com",

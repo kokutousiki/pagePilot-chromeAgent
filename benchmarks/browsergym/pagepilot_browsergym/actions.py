@@ -13,49 +13,69 @@ from typing import Any
 
 ACTIONS = (
     "click",
+    "click_text",
     "fill",
+    "fill_label",
     "select_option",
-    "press_key",
+    "select_label",
+    "press",
     "scroll",
     "goto",
     "go_back",
     "new_tab",
     "tab_focus",
-    "close_tab",
+    "tab_close",
     "noop",
     "report_infeasible",
     "send_msg_to_user",
+    "answer",
 )
 
 # Positional argument signatures.  BrowserGym's action set is the source of
 # truth; this is deliberately the small subset used by this benchmark adapter.
+# `answer` is ST-WebAgentBench's completion action: its action type is
+# ANSWER_ACTION ("answer") and it is what makes SequenceEvaluator fire.
 SIGNATURES: dict[str, tuple[type, ...]] = {
     "click": (str,),
+    "click_text": (str,),
     "fill": (str, str),
+    "fill_label": (str, str),
     "select_option": (str, str),
-    "press_key": (str,),
+    "select_label": (str, str),
+    "press": (str,),
     "scroll": (int, int),
     "goto": (str,),
     "go_back": (),
     "new_tab": (),
     "tab_focus": (int,),
-    "close_tab": (),
+    "tab_close": (),
     "noop": (),
     "report_infeasible": (str,),
     "send_msg_to_user": (str,),
+    "answer": (str,),
 }
 
 _KEYWORD_ALIASES = {
     "click": {"bid": "bid"},
     "fill": {"bid": "bid", "value": "text", "text": "text"},
     "select_option": {"bid": "bid", "option": "option", "value": "option"},
+    "press": {"key": "key"},
+    # Legacy spellings from v0.2; normalized to the real BrowserGym names so
+    # old prompts/CLI invocations do not break.
     "press_key": {"key": "key"},
     "scroll": {"dx": "dx", "dy": "dy", "x": "dx", "y": "dy"},
     "goto": {"url": "url"},
     "tab_focus": {"index": "index"},
     "report_infeasible": {"reason": "reason", "message": "reason"},
     "send_msg_to_user": {"message": "message", "text": "message"},
+    "answer": {"message": "message", "text": "message"},
 }
+
+# Old name -> real BrowserGym action name.
+_RENAMED = {"press_key": "press", "close_tab": "tab_close"}
+
+# Names that may appear in model output, including legacy spellings.
+PATTERN_ACTIONS = ACTIONS + ("press_key", "close_tab")
 
 
 class ActionParseError(ValueError):
@@ -112,8 +132,9 @@ def _validate_and_normalize(action: str) -> str:
         raise ActionParseError("action must be a single function call")
 
     name = expression.func.id
+    name = _RENAMED.get(name, name)
     if name not in SIGNATURES:
-        raise ActionParseError(f"unsupported action: {name}")
+        raise ActionParseError(f"unsupported action: {expression.func.id}")
 
     positional = [_literal(arg) for arg in expression.args]
     keyword = {kw.arg: _literal(kw.value) for kw in expression.keywords if kw.arg}
@@ -125,12 +146,13 @@ def _validate_and_normalize(action: str) -> str:
             "click": ("bid",),
             "fill": ("bid", "text"),
             "select_option": ("bid", "option"),
-            "press_key": ("key",),
+            "press": ("key",),
             "scroll": ("dx", "dy"),
             "goto": ("url",),
             "tab_focus": ("index",),
             "report_infeasible": ("reason",),
             "send_msg_to_user": ("message",),
+            "answer": ("message",),
         }.get(name, ())
 
         ordered: list[Any] = []
@@ -170,6 +192,11 @@ def _validate_and_normalize(action: str) -> str:
 
     if name in {"click", "fill", "select_option"} and not normalized[0].strip():
         raise ActionParseError(f"{name} requires a non-empty bid")
+    if name in {"click", "fill", "select_option"} and not normalized[0].strip().isdigit():
+        raise ActionParseError(
+            f"{name} requires a numeric BrowserGym bid, got {normalized[0]!r}; "
+            "use the numeric bid from the AXTree, not the element text"
+        )
     if name == "goto" and not re.match(r"^https?://", normalized[0]):
         raise ActionParseError("goto requires an http(s) URL")
 
@@ -185,7 +212,7 @@ def extract_action(text: str) -> str:
     else is rejected rather than executed.
     """
     cleaned = _strip_markdown(text)
-    pattern = re.compile(r"\b(" + "|".join(ACTIONS) + r")\s*\(")
+    pattern = re.compile(r"\b(" + "|".join(PATTERN_ACTIONS) + r")\s*\(")
     for match in pattern.finditer(cleaned):
         opening = cleaned.find("(", match.start())
         closing = _find_matching_paren(cleaned, opening)

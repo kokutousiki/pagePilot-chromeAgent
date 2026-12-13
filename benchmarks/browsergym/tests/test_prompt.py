@@ -87,6 +87,20 @@ class PromptTests(unittest.TestCase):
         self.assertIn("fill('3', 'Alice')", prompt)
         self.assertIn("最近动作", prompt)
 
+    def test_suitecrm_block_is_injected_before_tree(self):
+        prompt = build_user_prompt(
+            {"goal": "Delete the contact 'Michael Scott'", "axtree": AXTREE},
+            suitecrm="## SuiteCRM 适配（v0.4）\n- 任务类型：删除记录",
+        )
+        self.assertIn("## SuiteCRM 适配", prompt)
+        self.assertLess(
+            prompt.index("## SuiteCRM 适配"), prompt.index("## 可交互 AXTree")
+        )
+
+    def test_without_suitecrm_block_prompt_stays_unchanged(self):
+        prompt = build_user_prompt({"goal": "x", "axtree": AXTREE})
+        self.assertNotIn("## SuiteCRM 适配", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

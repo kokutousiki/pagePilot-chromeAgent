@@ -1,6 +1,6 @@
 # 浏览器 Agent 竞品对比与 PagePilot 的 RSI 迭代
 
-> 调研时间：2026-12-08（v1.2 在 v1.1 基础上追加）。  
+> 调研时间：2026-12-08（v1.2 在 v1.1 基础上追加）；2026-12-09 追加 v1.6 的研究项目 RSI。  
 > 这里的 **RSI = Recursive Self-Improvement**：观察竞品 → 量化差距 → 选择假设 → 改造自身 → 用可重复测试验证 → 再决定下一轮。  
 > 评分是产品能力评审（1–5 分加权到 100），不是统一任务集上的成功率 benchmark。
 
@@ -322,12 +322,23 @@
 - **防空转**：同一调用重复 3 次或连续 4 次无进展自动熔断，而不是跑满 256 轮。
 - 仍未覆盖：closed shadow DOM、跨域 iframe、canvas 内部坐标；下一步是 CDP trusted click/AX tree。
 
+### v1.6 可验证任务与工作流记忆（研究项目 RSI）
+
+这一轮换了一类对象：不是竞品产品，而是三个开源研究/评测项目——AWM、WorkArena-L1（清单里写作 WorkArena-Legacy）、WebVoyager。它们不提供可直接对比的产品功能，提供的是**机制**。完整代码级阅读、差距矩阵和实验协议见 [rsi-v1.6-workflow-memory.md](rsi-v1.6-workflow-memory.md)，这里只记结论：
+
+- **AWM** 给的是归纳单位：`[role] name -> 动作 + {变量}`，至少两步、按模板/签名去重、workflow 是文本不是代码。
+- **WorkArena-L1** 给的是判定方式：`validate() -> (reward, done, message, info)`，URL 断言、字段读回比对、范围外字段变更检查，全部程序化，没有 LLM judge。
+- **WebVoyager** 给的是观测与终止：元素编号与动作语法严格对应、单步执行、`ANSWER` 只在全部子任务完成后出现、judge 只看终态且“截图优先于文本”。
+- **PagePilot 的缺口**：观测/动作已不弱，缺的是“什么算完成”和“完成后如何变强”。所以 v1.6 只做两件事：`define_task` / `check_task` 的任务契约，以及通过校验才触发的确定性工作流归纳（`lib/workflows.js`，不存输入值、不自动执行、不绕过权限）。
+- **没有照抄**：LLM 归纳、LLM judge、SoM 截图上传、DB 断言、benchmark 的实例池。
+- **验证边界**：48 项 Node 测试（含端到端工具层集成测试）通过；本会话沙箱起不了 Chrome，真实页面与模型行为未验证，实验协议留给下一轮。
+
 ## 7. 下一轮 RSI backlog
 
 按影响/成本排序：
 
 1. **计划与验证（P1）**：增加 `update_plan` 工具和可持久化 checklist；模型在长任务前建立计划，并在每步后更新。参考 Claude 计划审批、Nanobrowser Planner/Validator。
-2. **Skill 录制与重放（P1）**：v1.2 已有技能 playbook 库和导入导出，但还没有“做一遍录制”的路径；参考 Kimi 录制 Skill、chrome-use teach。需要处理参数化、敏感输入和版本失效。
+2. **Skill 录制与重放（P1 → v1.6 已部分落地）**：v1.2 已有技能 playbook 库和导入导出，但还没有“做一遍录制”的路径；参考 Kimi 录制 Skill、chrome-use teach。v1.6 已实现“通过校验的任务 → 参数化工作流 → 按站点召回 → 手动加载”，仍缺真实模型上的效果验证与自动过期。
 3. **只读页面边界与隐藏文本过滤（P1）**：给 `read_page` 加随机 nonce 边界，过滤离屏/透明/同背景色文字，降低间接提示注入。参考 chrome-use。
 4. **截图/视觉通道（P2）**：仅对支持视觉的模型开放；截图不落盘、默认不上传，UI 显示“将发送截图”。当前页面分类是结构启发式，视觉可补充 Canvas/图片型页面。
 5. **MCP/CLI 出口（P2）**：不做本地 daemon 的前提下，可先做“导出任务为 JSON 步骤”或只读事件流；真正 MCP 需要 native messaging，成本高。这是互操作最大的剩余缺口。
@@ -362,5 +373,8 @@
 - Browser MCP GitHub：<https://github.com/jackwener/BrowserMCP>
 - chrome-use GitHub：<https://github.com/leeguooooo/chrome-use>
 - chrome-use 中文 README：<https://github.com/leeguooooo/chrome-use/blob/main/README.zh.md>
+- AWM GitHub：<https://github.com/zorazrw/agent-workflow-memory>；论文：<https://arxiv.org/abs/2409.07429>
+- WorkArena GitHub：<https://github.com/ServiceNow/WorkArena>；BrowserGym：<https://github.com/ServiceNow/BrowserGym>；论文：<https://arxiv.org/abs/2403.07718>
+- WebVoyager GitHub：<https://github.com/MinorJerry/WebVoyager>；论文：<https://arxiv.org/abs/2401.13919>
 
 GitHub star/license 数据来自 2026-12-08 的仓库 API，会随时间变化；项目文档中的能力描述可能滞后于实际版本。

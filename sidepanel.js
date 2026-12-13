@@ -9,12 +9,14 @@ import {
   loadCustomSkills,
   loadSettings,
   loadSiteRules,
+  loadWorkflows,
   modelLabel,
   normalizeSettings,
   saveChat,
   saveCustomSkills,
   saveSettings,
   saveSiteRules,
+  saveWorkflows,
   validateSettings
 } from "./lib/config.js";
 import { renderMarkdown } from "./lib/markdown.js";
@@ -39,6 +41,7 @@ import {
   parseSkillPack
 } from "./lib/skills.js";
 import { BrowserTools, TOOL_META } from "./lib/tools.js";
+import { formatWorkflowDetail } from "./lib/workflows.js";
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -88,6 +91,7 @@ const els = {
   inputMaxSteps: $("#inputMaxSteps"),
   inputTemperature: $("#inputTemperature"),
   inputSendImages: $("#inputSendImages"),
+  inputLearnWorkflows: $("#inputLearnWorkflows"),
   btnOpenSkills: $("#btnOpenSkills"),
   keyLink: $("#keyLink"),
   btnToggleKey: $("#btnToggleKey"),
@@ -106,6 +110,8 @@ const els = {
   skillsDialog: $("#skillsDialog"),
   skillsList: $("#skillsList"),
   skillsCount: $("#skillsCount"),
+  workflowList: $("#workflowList"),
+  workflowCount: $("#workflowCount"),
   btnCloseSkills: $("#btnCloseSkills"),
   btnCloseSkillsFooter: $("#btnCloseSkillsFooter"),
   btnImportSkills: $("#btnImportSkills"),
@@ -119,6 +125,7 @@ const state = {
   siteRules: {},
   skills: [...BUILTIN_SKILLS],
   customSkills: [],
+  workflows: [],
   insight: null,
   attachments: [],
   commandMenuOpen: false,
@@ -147,6 +154,11 @@ const state = {
 
 const eventNodes = new Map();
 const tools = new BrowserTools();
+tools.setWorkflowSink(async (next) => {
+  state.workflows = await saveWorkflows(next);
+  renderWorkflowList();
+  return state.workflows;
+});
 
 const MAX_ATTACHMENTS = 5;
 const MAX_IMAGE_ATTACHMENTS = 2;
@@ -214,6 +226,13 @@ const LOCAL_COMMANDS = [
     desc: "查看内置技能和自定义技能",
     icon: "spark",
     action: "skills"
+  },
+  {
+    token: "workflows",
+    label: "工作流记忆",
+    desc: "查看从已验证任务学到的工作流",
+    icon: "spark",
+    action: "workflows"
   },
   {
     token: "settings",
@@ -1353,6 +1372,9 @@ function executeLocalAction(action) {
     case "skills":
       openSkillsDialog();
       return;
+    case "workflows":
+      openSkillsDialog();
+      return;
     case "settings":
       openSettings();
       return;
@@ -1736,11 +1758,13 @@ function handleAgentEvent(type, payload = {}) {
       }
 
       const result = payload.result || {};
+      const verificationFailed =
+        payload.name === "check_task" && result.detail?.passed === false;
       const status = result.cancelled
         ? "cancelled"
         : result.denied || result.blocked
           ? "denied"
-          : result.ok === false
+          : verificationFailed || result.ok === false
             ? "error"
             : "ok";
       const startedAt = event.startedAt || performance.now();
@@ -1782,6 +1806,15 @@ function handleAgentEvent(type, payload = {}) {
         icon: payload.text?.includes("已停止") ? false : true
       });
       scheduleSave();
+      break;
+    }
+
+    case "workflows-updated": {
+      if (Array.isArray(payload.workflows)) {
+        state.workflows = payload.workflows;
+        tools.setWorkflows(state.workflows);
+        if (els.skillsDialog.open) renderWorkflowList();
+      }
       break;
     }
 
@@ -2205,12 +2238,17 @@ function renderPageInsight() {
 
   const profile = insight.profile;
   const top = insight.recommendations?.[0];
+  const workflow = insight.workflowMatches?.[0];
   els.insightType.textContent = `${profile.label} · ${Math.round(
     profile.confidence * 100
   )}% 匹配`;
   els.insightDesc.textContent = top
-    ? `建议技能：「${top.name}」 · ${Math.round(top.score * 100)}%`
-    : "暂无匹配技能 · 可打开技能库";
+    ? `建议技能：「${top.name}」 · ${Math.round(top.score * 100)}%${
+        workflow ? ` · 工作流「${workflow.name}」可复用` : ""
+      }`
+    : workflow
+      ? `工作流记忆：「${workflow.name}」可复用 · 打开技能库查看`
+      : "暂无匹配技能 · 可打开技能库";
 }
 
 function updatePageInsight(detail) {
@@ -2222,6 +2260,9 @@ function updatePageInsight(detail) {
     profile: detail.pageProfile,
     recommendations: Array.isArray(detail.recommendations)
       ? detail.recommendations
+      : [],
+    workflowMatches: Array.isArray(detail.workflowMatches)
+      ? detail.workflowMatches
       : [],
     activeSkill:
       previous?.url === url && previous.activeSkill
@@ -2262,6 +2303,7 @@ function clearPageInsight() {
 
 function openSkillsDialog() {
   renderSkillsList();
+  renderWorkflowList();
   if (!els.skillsDialog.open) els.skillsDialog.showModal();
 }
 
@@ -2351,6 +2393,98 @@ function renderSkillsList() {
 
     item.append(head, types, details);
     els.skillsList.append(item);
+  }
+}
+
+function renderWorkflowList() {
+  if (!els.workflowList) return;
+  els.workflowList.replaceChildren();
+  if (els.workflowCount) {
+    els.workflowCount.textContent = `${state.workflows.length} 条`;
+  }
+
+  if (!state.workflows.length) {
+    const hint = document.createElement("p");
+    hint.className = "empty-hint";
+    hint.textContent =
+      "还没有工作流。完成一次带完成校验（define_task + check_task）的任务后，会自动学习一条可复用的流程。";
+    els.workflowList.append(hint);
+    return;
+  }
+
+  for (const workflow of state.workflows) {
+    const item = document.createElement("div");
+    item.className = "skill-item is-workflow";
+
+    const head = document.createElement("div");
+    head.className = "skill-item-head";
+
+    const icon = document.createElement("span");
+    icon.className = "skill-item-icon";
+    icon.append(createIcon("spark", "icon"));
+
+    const copy = document.createElement("div");
+    copy.className = "skill-item-copy";
+
+    const title = document.createElement("div");
+    title.className = "skill-item-title";
+    const name = document.createElement("span");
+    name.textContent = workflow.name;
+    const source = document.createElement("span");
+    source.className = "skill-source is-workflow";
+    source.textContent = "已验证";
+    title.append(name, source);
+
+    const summary = document.createElement("div");
+    summary.className = "skill-item-summary";
+    summary.textContent = `${workflow.host}${workflow.path_prefix} · ${
+      workflow.steps.length
+    } 步 · 成功 ${workflow.success_count} 次${
+      workflow.use_count ? ` · 使用 ${workflow.use_count} 次` : ""
+    }`;
+
+    copy.append(title, summary);
+
+    const actions = document.createElement("div");
+    actions.className = "skill-item-actions";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "skill-icon-btn";
+    remove.dataset.workflowDelete = workflow.id;
+    remove.title = `删除工作流 ${workflow.name}`;
+    remove.setAttribute("aria-label", `删除工作流 ${workflow.name}`);
+    remove.append(createIcon("close", "icon"));
+    actions.append(remove);
+
+    head.append(icon, copy, actions);
+
+    const details = document.createElement("details");
+    details.className = "skill-details";
+    const summaryToggle = document.createElement("summary");
+    summaryToggle.textContent = "查看步骤与变量";
+    const body = document.createElement("pre");
+    body.className = "skill-playbook";
+    body.textContent = formatWorkflowDetail(workflow);
+    details.append(summaryToggle, body);
+
+    item.append(head, details);
+    els.workflowList.append(item);
+  }
+}
+
+async function deleteWorkflow(workflowId) {
+  const workflow = state.workflows.find((item) => item.id === workflowId);
+  if (!workflow) return;
+  if (!window.confirm(`删除工作流「${workflow.name}」？`)) return;
+
+  try {
+    const next = state.workflows.filter((item) => item.id !== workflowId);
+    state.workflows = await saveWorkflows(next);
+    tools.setWorkflows(state.workflows);
+    renderWorkflowList();
+    toast(`已删除工作流「${workflow.name}」。`);
+  } catch (error) {
+    toast(`删除失败：${error?.message || error}`);
   }
 }
 
@@ -2485,6 +2619,9 @@ function populateSettingsForm() {
   els.inputMaxSteps.value = String(settings.maxSteps);
   els.inputTemperature.value = String(settings.temperature);
   els.inputSendImages.checked = Boolean(settings.sendImages);
+  if (els.inputLearnWorkflows) {
+    els.inputLearnWorkflows.checked = settings.learnWorkflows !== false;
+  }
   els.inputApiKey.type = "password";
   els.btnToggleKey.classList.remove("is-visible");
   els.testResult.hidden = true;
@@ -2535,7 +2672,10 @@ function readSettingsForm() {
     maxSteps: els.inputMaxSteps.value,
     temperature: els.inputTemperature.value,
     approvalMode: state.draftApprovalMode,
-    sendImages: els.inputSendImages.checked
+    sendImages: els.inputSendImages.checked,
+    learnWorkflows: els.inputLearnWorkflows
+      ? els.inputLearnWorkflows.checked
+      : true
   });
 }
 
@@ -2956,6 +3096,13 @@ function bindEvents() {
       toast(`删除失败：${error?.message || error}`)
     );
   });
+  els.workflowList?.addEventListener("click", (event) => {
+    const remove = event.target.closest("[data-workflow-delete]");
+    if (!remove) return;
+    deleteWorkflow(remove.dataset.workflowDelete).catch((error) =>
+      toast(`删除失败：${error?.message || error}`)
+    );
+  });
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
@@ -2988,13 +3135,16 @@ async function init() {
   bindChromeEvents();
 
   try {
-    const [settings, siteRules, customSkills] = await Promise.all([
+    const [settings, siteRules, customSkills, workflows] = await Promise.all([
       loadSettings(),
       loadSiteRules(),
-      loadCustomSkills()
+      loadCustomSkills(),
+      loadWorkflows()
     ]);
     state.settings = settings;
     state.siteRules = siteRules;
+    state.workflows = workflows;
+    tools.setWorkflows(workflows);
 
     const builtinIds = new Set(BUILTIN_SKILLS.map((skill) => skill.id));
     const safeCustom = customSkills.filter(
