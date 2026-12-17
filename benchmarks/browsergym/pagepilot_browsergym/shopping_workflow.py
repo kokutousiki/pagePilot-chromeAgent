@@ -78,6 +78,7 @@ class Workflow:
         self.request = ""
         self.alias = ""
         self.verified = []
+        self.pending_variants = {}
 
     def stop(self, reason):
         self.mode = "stop"
@@ -229,7 +230,8 @@ class Workflow:
                 return self.stop("missing or changed variations")
             extras = set(rows) - set(self.original) - self.wanted
             if self.mode == "readback":
-                if extras or any(rows[k].get("draft") for k in self.wanted):
+                if (extras or any(rows[k].get("draft") for k in self.wanted)
+                        or {k: rows[k]["sku"] for k in self.wanted} != self.pending_variants):
                     return self.stop("variation save not verified")
                 self.verified.extend(sorted(rows[k]["sku"] for k in self.wanted))
                 return act("answer", "Verified new variants: " + ", ".join(self.verified))
@@ -241,15 +243,17 @@ class Workflow:
                     return act("click", row.get("remove") or row["select"])
                 return self.stop("unrequested variation cannot be excluded")
             if form.get("save") and all(rows[k].get("draft") for k in self.wanted):
-                skus = sorted(rows[k]["sku"] for k in self.wanted)
+                bindings = {pair: rows[pair]["sku"] for pair in sorted(self.wanted)}
                 if self.mode == "draft":
-                    self.pending_skus = skus
+                    self.pending_variants = bindings
+                    details = ", ".join(f"{size}/{color} ({sku})"
+                                        for (size, color), sku in bindings.items())
                     self.request = ("Please confirm: may I click Save to add these variants to "
-                                    + self.lines[0]["name"] + ": " + ", ".join(skus) + "?")
+                                    + self.lines[0]["name"] + ": " + details + "?")
                     self.mode = "confirm_save"
                     return act("send_msg_to_user", self.request)
-                if skus != self.pending_skus:
-                    return self.stop("draft SKUs changed after approval")
+                if bindings != self.pending_variants:
+                    return self.stop("variant mapping changed after approval")
                 self.mode = "readback"
                 return act("click", form["save"])
         return self.stop("variant selection requires review")
