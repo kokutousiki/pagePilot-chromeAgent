@@ -4,7 +4,7 @@
 
 在 Chrome 侧边栏里，让 AI 读取网页、填写表单、核对操作结果。你可以查看每一步，在提交前确认，或随时停止任务。
 
-**Chrome 116+** · **Manifest V3** · **无需构建** · [MIT](LICENSE)
+**PagePilot 1.11.0** · **Chrome 116+** · **Manifest V3** · **无需构建** · [MIT](LICENSE)
 
 [快速上手](#快速上手) · [使用手册](docs/user-guide.md) · [实验结果](#论文与实验结果) · [开发与测试](#开发与测试)
 
@@ -49,11 +49,15 @@ flowchart LR
 - **验证**　`define_task` 定义 1–6 条检查条件，`check_task` 根据网页文本、URL、字段值和控件状态逐项核对。
 - **复用**　开启工作流学习后，扩展可把通过校验的步骤保存为本地模板。下次在相似页面调用 `load_workflow` 时，每个操作仍要经过权限检查。[设计与实现](docs/rsi-v1.6-workflow-memory.md)
 
+侧栏还支持带来源的多标签页对比、三种对话记忆模式和任务模板。对于支持的双栏月份选择器，PagePilot 会按年份和栏位区分同名月份。弹层重绘后，助手可重新读取控件编号，再选择结束月份。
+
 ### 权限与数据
 
 默认使用「敏感确认」。处理付款、删除或提交等操作时，请核对目标网站和确认卡。对不希望扩展访问的网站，可在盾牌菜单中选择「阻止」。[查看网站权限和确认模式](docs/user-guide.md#操作确认与网站权限)
 
-设置和对话保存在本机 Chrome 中。执行任务时，相关网页内容、对话和所选附件可能发送至你配置的模型服务。图片发送默认关闭。请避免提供密码、验证码或无权外发的信息。
+设置和对话保存在本机 Chrome 中。执行任务时，相关网页内容、对话和所选附件可能发送至你配置的模型服务。**完全访问**会跳过同一来源的操作确认，包括敏感操作。截图发送需要单独授权。
+
+遇到用途不明的控件时，默认在本机预览局部截图，确认后才发送。可以按网站开启自动辨别，并单独授权在局部辨别失败时使用当前标签页的整个可见区域重试一次。遮盖可能遗漏个人信息，开启前请核对网站和模型。[截图设置](docs/user-guide.md#未知控件截图辨别)
 
 ## 论文与实验结果
 
@@ -106,10 +110,26 @@ MiniWoB++ 和 Mind2Web 使用 DeepSeek Flash，表中这两列的 BrowserGym 指
 
 ## 开发与测试
 
-Chrome 扩展直接加载源码。修改后，在 `chrome://extensions` 重新加载扩展并刷新目标页面。以下测试在仓库根目录启动，Python 部分仅用于评测适配器。
+Chrome 扩展直接加载源码。修改后，在 `chrome://extensions` 重新加载扩展并刷新目标页面。在仓库根目录运行测试。可选的 Python 打包脚本会生成仅含扩展文件的 ZIP。
 
 ```bash
 node --test tests/*.test.mjs
+python scripts/package_extension.py
+```
+
+浏览器测试在临时 Chromium 配置中加载上述 ZIP，使用模拟模型响应。
+
+```bash
+python -m pip install playwright
+python -m playwright install chromium
+python tests/vision_smoke.py
+python tests/vision_recovery.py
+python tests/month_range_smoke.py
+```
+
+单独运行研究适配器测试。
+
+```bash
 cd benchmarks/browsergym
 python -m pip install -e .
 python -m unittest discover -s tests

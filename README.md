@@ -4,7 +4,7 @@
 
 Use the Chrome side panel to read a page, fill out a form, or check the result of an action. Follow each step, review sensitive actions before they run, and stop a task at any time.
 
-**Chrome 116+** · **Manifest V3** · **No build step** · [MIT](LICENSE)
+**PagePilot 1.11.0** · **Chrome 116+** · **Manifest V3** · **No build step** · [MIT](LICENSE)
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Paper and results](#paper-and-results) · [Development and tests](#development-and-tests)
 
@@ -49,11 +49,15 @@ flowchart LR
 - **Verify.** `define_task` sets one to six conditions. `check_task` tests page text, URLs, field values, and control states against them.
 - **Reuse.** With workflow learning enabled, PagePilot can save verified steps as local templates. Each action still goes through permission checks when you call `load_workflow`. [Workflow design in Chinese](docs/rsi-v1.6-workflow-memory.md)
 
+The side panel also supports multi-tab comparisons with sources, three conversation memory settings, and task templates. For supported date pickers with two month grids, PagePilot identifies each month by year and panel position. If the picker redraws, the agent can read the updated controls before selecting the second date.
+
 ### Permissions and privacy
 
 By default, PagePilot asks for confirmation on sensitive actions such as payments, deletions, and submissions. Check the site and the proposed action before approving. To block a site, open the shield menu and choose **阻止** (Block). [Permission settings in Chinese](docs/user-guide.md#操作确认与网站权限)
 
-Chrome stores settings and conversations locally. During a task, the extension may send relevant page content, conversation history, and selected attachments to your configured model provider. Image sharing is off by default. Keep passwords, verification codes, and restricted information out of prompts and attachments.
+Chrome stores settings and conversations locally. During a task, the extension may send relevant page content, conversation history, and selected attachments to your configured model provider. **Full access** skips action confirmations on the exact origin, including for sensitive actions. Screenshot sharing has separate permissions.
+
+By default, an ambiguous control can trigger a local preview. Sending the image requires confirmation. You can authorize automatic image sharing per site and separately allow one retry using the entire visible area of the current tab. Masking can miss personal information. Review the site and model before enabling either option. [Screenshot settings in Chinese](docs/user-guide.md#未知控件截图辨别)
 
 ## Paper and results
 
@@ -106,10 +110,26 @@ On selected development tasks matched by ID, enabling readers increased complian
 
 ## Development and tests
 
-After editing the extension, reload it at `chrome://extensions` and refresh the target page. Run the following from the repository root. Python is only required for the benchmark adapter.
+After editing the extension, reload it at `chrome://extensions` and refresh the target page. Run the extension tests from the repository root. The optional Python packaging script creates a ZIP containing only extension files.
 
 ```bash
 node --test tests/*.test.mjs
+python scripts/package_extension.py
+```
+
+The browser tests load that ZIP in temporary Chromium profiles with simulated model responses.
+
+```bash
+python -m pip install playwright
+python -m playwright install chromium
+python tests/vision_smoke.py
+python tests/vision_recovery.py
+python tests/month_range_smoke.py
+```
+
+Run the research adapter tests separately.
+
+```bash
 cd benchmarks/browsergym
 python -m pip install -e .
 python -m unittest discover -s tests

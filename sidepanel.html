@@ -6,6 +6,7 @@
     <meta name="color-scheme" content="light dark" />
     <title>PagePilot</title>
     <link rel="stylesheet" href="sidepanel.css" />
+    <link rel="stylesheet" href="workbench.css" />
   </head>
   <body>
     <div class="app">
@@ -25,10 +26,14 @@
           </div>
           <div class="brand-copy">
             <div class="brand-title">PagePilot</div>
-            <div class="brand-sub">BROWSER AGENT</div>
+            <div class="brand-sub">BROWSER AGENT · 1.11.0</div>
           </div>
         </div>
         <div class="topbar-actions">
+          <button id="btnMemory" type="button" class="memory-button" aria-label="上下文记忆">
+            <svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>
+            <span id="memoryLabel">智能记忆</span>
+          </button>
           <button class="icon-btn" id="btnNewChat" type="button" title="新对话" aria-label="新对话">
             <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
           </button>
@@ -98,10 +103,9 @@
             <span class="orbit orbit-b"></span>
           </div>
 
-          <p class="eyebrow">YOUR BROWSER, WITH A COPILOT</p>
-          <h1>让浏览器<br /><span>听懂你的话。</span></h1>
+          <h1>今天想<span>做什么？</span></h1>
           <p class="hero-text">
-            阅读页面、点击按钮、填写表单。它会在右侧边栏里工作，并把每一步告诉你。
+            从当前页面开始，或选几个标签页一起对比。
           </p>
 
           <button class="config-notice" id="configNotice" type="button">
@@ -156,6 +160,11 @@
       </button>
 
       <footer class="composer-area">
+        <nav id="workbenchBar" class="desk-bar" aria-label="任务工具">
+          <button type="button" data-desk="research"><svg class="icon" aria-hidden="true"><use href="#i-tabs"></use></svg>多页对比</button>
+          <button type="button" data-desk="templates"><svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>任务模板</button>
+          <button type="button" data-desk="workflows"><svg class="icon" aria-hidden="true"><use href="#i-list"></use></svg>工作流</button>
+        </nav>
         <div class="activity" id="activity" hidden>
           <span class="activity-spinner" aria-hidden="true"></span>
           <span class="activity-text" id="activityText">模型正在思考…</span>
@@ -224,6 +233,137 @@
         </p>
       </footer>
     </div>
+
+    <dialog class="settings-dialog" id="visionDialog" aria-labelledby="visionTitle">
+      <div class="dialog-shell">
+        <header class="dialog-head">
+          <div><div class="eyebrow" id="visionSource"></div>
+            <h2 id="visionTitle">辨别未知控件</h2>
+          </div>
+          <button id="visionStop" class="btn btn-secondary" type="button">停止任务</button>
+        </header>
+        <div class="dialog-scroll">
+          <div class="vision-frame" id="visionFrame"><img id="visionImage" alt="待识别控件及周边区域，蓝框标记目标"></div>
+          <p class="desk-hint" id="visionGuide"></p>
+          <label class="field" id="visionOnceField">
+            <span class="field-label">视觉模型</span>
+            <input id="visionOnce" maxlength="150" autocomplete="off" spellcheck="false" placeholder="本次使用的模型 ID">
+          </label>
+          <p class="desk-hint" id="visionRecipient"></p>
+          <label class="field">
+            <span class="field-label">也可以直接告诉助手控件用途</span>
+            <input id="visionAnnotation" maxlength="200" autocomplete="off" placeholder="例如，展开日期选择器">
+          </label>
+          <p role="status" id="visionStatus" class="desk-hint"></p>
+        </div>
+        <footer class="dialog-foot">
+          <button type="button" class="btn btn-secondary" id="visionSkip">跳过截图</button>
+          <button type="button" class="btn btn-primary" id="visionSend">发送局部截图</button>
+        </footer>
+      </div>
+    </dialog>
+
+    <dialog class="settings-dialog" id="memoryDialog" aria-labelledby="memoryTitle">
+      <form class="dialog-shell" id="memoryForm">
+        <header class="dialog-head">
+          <h2 id="memoryTitle">上下文记忆</h2>
+          <button type="button" class="icon-btn" id="closeMemory" aria-label="关闭记忆设置">
+            <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+          </button>
+        </header>
+        <div class="dialog-scroll">
+          <div class="desk-row desk-pills" id="memoryModes" role="group" aria-label="记忆模式">
+            <button type="button" data-memory="lite">精简</button>
+            <button type="button" data-memory="smart">智能</button>
+            <button type="button" data-memory="long">长记忆</button>
+          </div>
+          <strong id="memoryBudget"></strong>
+          <p id="memoryGuide" class="desk-hint"></p>
+          <p id="memoryStats" class="desk-hint"></p>
+          <label class="field">
+            <span class="field-label">置顶备注 · 仅本次对话</span>
+            <textarea class="desk-input" rows="5" id="memoryNote" maxlength="2000" placeholder="例如，比较产品时统一使用人民币，保留来源和日期。"></textarea>
+          </label>
+          <div class="desk-row">
+            <span id="memoryCount"></span>
+            <button class="desk-link" type="button" id="clearMemoryNote">清空备注</button>
+          </div>
+          <p class="desk-hint">备注保存在本机，随本对话的每次普通请求发送给模型。新对话会清除备注，保留记忆模式。请勿填写密码或密钥。</p>
+          <p class="desk-hint" id="memoryError" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-foot">
+          <button type="button" class="btn btn-secondary" id="cancelMemory">取消</button>
+          <button type="submit" class="btn btn-primary" id="saveMemory">保存记忆设置</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog class="settings-dialog" id="deskDialog" aria-labelledby="deskTitle">
+      <div class="dialog-shell">
+        <header class="dialog-head">
+          <h2 id="deskTitle">多页对比</h2>
+          <button id="closeDesk" type="button" class="icon-btn" aria-label="关闭工具">
+            <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+          </button>
+        </header>
+        <div class="dialog-scroll">
+          <section id="researchPane" hidden>
+            <div id="sourcePicker">
+              <p class="desk-hint">勾选当前窗口的网页，在本机预览正文。最多选 6 页。</p>
+              <div class="desk-row">
+                <input class="desk-input" type="search" id="sourceFilter" placeholder="搜索标题或域名" aria-label="筛选网页">
+                <button class="btn btn-secondary" type="button" id="refreshSources">刷新</button>
+              </div>
+              <div id="sourceList" class="desk-list"></div>
+            </div>
+            <div id="researchReview" hidden>
+              <div class="desk-row">
+                <button class="desk-link" type="button" id="changeSources">‹ 重选网页</button>
+                <button class="desk-link" type="button" id="exportCsv">导出摘录 CSV</button>
+              </div>
+              <div id="sourcePreview" class="desk-list"></div>
+              <p class="desk-hint" id="researchPrivacy"></p>
+              <div class="desk-row desk-pills" id="researchModes">
+                <button type="button" data-mode="compare">横向对比</button>
+                <button type="button" data-mode="brief">要点汇总</button>
+                <button type="button" data-mode="extract">字段提取</button>
+              </div>
+              <label class="field"><span class="field-label">分析要求</span>
+                <textarea class="desk-input" rows="3" maxlength="1600" id="researchTask"></textarea>
+              </label>
+              <details class="desk-extra">
+                <summary>增加第二个模型对照</summary>
+                <label class="field"><span class="field-label">同一接口的另一个模型 ID，留空仅调用当前模型</span>
+                  <input type="text" id="otherModel" maxlength="128" autocomplete="off" placeholder="选填，额外请求会单独计费">
+                </label>
+              </details>
+              <div id="researchOutput"></div>
+            </div>
+          </section>
+          <section id="templatesPane" hidden>
+            <p class="desk-hint">选一个模板，在输入框中补充要求后发送。自建模板只保存在本机。</p>
+            <div class="desk-list" id="templateList"></div>
+            <form id="templateEditor" hidden>
+              <label class="field"><span class="field-label">模板名称</span>
+                <input id="templateName" maxlength="36" required placeholder="例如 每周库存核对">
+              </label>
+              <label class="field"><span class="field-label">任务内容</span>
+                <textarea class="desk-input" id="templatePrompt" maxlength="3000" rows="7" required></textarea>
+              </label>
+              <div class="desk-row">
+                <button class="btn btn-secondary" type="button" id="cancelTemplate">取消</button>
+                <button class="btn btn-primary" type="submit">保存模板</button>
+              </div>
+            </form>
+          </section>
+          <p class="desk-hint" role="status" id="deskStatus"></p>
+        </div>
+        <footer class="dialog-foot">
+          <button class="btn btn-secondary" type="button" id="exportReport" hidden>导出报告 .md</button>
+          <button class="btn btn-primary" type="button" id="deskAction">预览正文</button>
+        </footer>
+      </div>
+    </dialog>
 
     <dialog class="settings-dialog" id="settingsDialog">
       <form class="dialog-shell" id="settingsForm" method="dialog" novalidate>
@@ -306,6 +446,44 @@
             <small class="field-hint" id="approvalHint">支付、删除、发送、登录等高风险操作需要你确认。</small>
           </div>
 
+          <label class="toggle-field">
+            <span class="toggle-copy">
+              <strong>未知控件截图辨别</strong>
+                <small>只在操作或检查不明确的控件时触发。截图不保存到对话历史。</small>
+            </span>
+            <input id="inputVisionAssist" type="checkbox">
+            <span class="toggle-track" aria-hidden="true"></span>
+          </label>
+          <div id="visionTriggerPanel">
+            <div id="visionTriggers" class="desk-row desk-pills" role="group" aria-label="局部截图触发方式">
+              <button type="button" data-trigger="manual">手动截图</button>
+              <button type="button" data-trigger="preview">自动预览</button>
+              <button type="button" data-trigger="auto">自动辨别</button>
+            </div>
+            <p id="visionTriggerHint" class="desk-hint"></p>
+            <div id="visionAutoPanel" hidden>
+              <strong>允许自动发送局部截图的网站</strong>
+              <div id="visionAutoSites"></div>
+              <p class="desk-hint" id="visionAutoHint"></p>
+            </div>
+          </div>
+          <details class="advanced" id="visionSettings">
+            <summary><span>视觉模型设置</span><svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+            <label class="field">
+              <span class="field-label">视觉模型 ID</span>
+              <input type="text" autocomplete="off" id="inputVisionModel" maxlength="150" placeholder="留空沿用主模型">
+              <small class="field-hint">若主模型仅支持文字，请指定支持图片输入的模型。每次辨别需额外请求一次。</small>
+            </label>
+            <label class="field">
+              <span class="field-label">独立视觉接口 · 可选</span>
+              <input type="url" autocomplete="off" id="inputVisionBaseUrl" placeholder="留空使用主模型接口">
+            </label>
+            <label class="field">
+              <span class="field-label">独立接口 API Key</span>
+              <input type="password" autocomplete="off" id="inputVisionApiKey" placeholder="独立接口使用单独的密钥">
+              <small class="field-hint">填写独立接口后不复用主模型密钥。图像仅发往所选接口，识别文字将返回主模型。</small>
+            </label>
+          </details>
           <details class="advanced">
             <summary>
               <span>高级设置</span>
@@ -398,7 +576,15 @@
               <input type="radio" name="sitePolicy" value="allow" />
               <span class="policy-option-body">
                 <span class="policy-option-title">允许</span>
-                <span class="policy-option-desc">普通操作自动执行；高风险操作仍按全局确认策略处理。</span>
+                <span class="policy-option-desc">沿用全局操作确认设置。</span>
+              </span>
+            </label>
+            <label class="policy-option">
+              <input type="radio" name="sitePolicy" value="full" />
+              <span class="policy-option-body">
+                <span class="policy-option-title">完全访问 <span class="policy-tag danger">免确认</span></span>
+                <span class="policy-option-desc">本站操作跳过全局确认，包括提交、发送、删除和支付等敏感操作。仅对下列来源生效。</span>
+                <strong id="fullOrigin"></strong>
               </span>
             </label>
             <label class="policy-option">
@@ -417,6 +603,7 @@
             </label>
           </div>
 
+          <p class="desk-hint" role="alert" id="sitePolicyError" hidden></p>
           <div class="field site-rules-field">
             <span class="field-label">已设置的网站</span>
             <div class="site-rules-list" id="siteRulesList">
@@ -427,7 +614,7 @@
           <div class="security-note">
             <svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>
             <p>
-              网站权限保存在本机。阻止规则会同时阻止读取和操作；询问规则只影响点击、输入、选择与导航，不影响读取页面。
+              权限保存在本机。完全访问仅限相同协议、主机和端口，跨站目标遵循各自的规则。Chrome 自身的限制仍然有效。
             </p>
           </div>
         </div>
@@ -486,7 +673,7 @@
             <div class="skill-library-intro workflow-intro">
               <div>
                 <strong>工作流记忆</strong>
-                <small>只从通过完成校验（check_task 全部 PASS）的任务学习；保存控件步骤与 {{变量}}，不保存你输入的内容。</small>
+                <small>校验通过后学习控件步骤。展开预览，填入本次变量，再发送给模型。</small>
               </div>
               <span class="skill-count" id="workflowCount">0</span>
             </div>

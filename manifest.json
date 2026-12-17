@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "PagePilot — 浏览器智能助手",
   "short_name": "PagePilot",
-  "version": "1.6.0",
-  "description": "在 Chrome 右侧边栏里与大模型对话，让它阅读、点击、输入并操作当前网页。",
+  "version": "1.11.0",
+  "description": "在侧栏对比多个网页、生成带来源的报告、填写并核验表单，复用已验证的工作流。",
   "minimum_chrome_version": "116",
   "permissions": [
     "sidePanel",

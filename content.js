@@ -70,7 +70,9 @@
   };
 
   const elementMap = new Map();
+  const monthBindings = new Map();
   const elementIdByNode = new WeakMap();
+  const documentId = crypto.getRandomValues(new Uint32Array(4)).join("-");
   let nextElementId = 1;
   let snapshotSequence = 0;
   let mutationVersion = 0;
@@ -634,6 +636,7 @@
     ) {
       return "combobox";
     }
+    if (el instanceof HTMLTextAreaElement) return "text_input";
     if (el instanceof HTMLInputElement) {
       if (["checkbox", "radio", "switch"].includes(el.type)) return el.type;
       if (["button", "submit", "reset"].includes(el.type)) return "button";
@@ -797,7 +800,23 @@
       target.form_action = cleanText(form.getAttribute("action"), 240);
       target.form_method = cleanText(form.getAttribute("method") || "get", 12);
     }
+    const link = el.closest?.("a[href]");
+    const destination = link?.href || (el.hasAttribute("formaction") && el.formAction) ||
+      el.form?.action || form?.action;
+    if (destination) {
+      try {
+        const url = new URL(destination, document.baseURI);
+        target.destination = url.origin === "null" ? url.protocol : url.origin;
+      } catch {
+        target.destination = "unknown:";
+      }
+    }
 
+    const monthPart = currentMonthPart(el, elementId);
+    if (monthPart) {
+      target.month_part = monthPart;
+      target.name = monthPart.label;
+    }
     return target;
   }
 
@@ -1002,6 +1021,90 @@
     };
   }
 
+  // A month-range popup can be portaled outside the form. Identify it from
+  // two complete month grids, headers and endpoints, never from a site URL.
+  const monthText = /^(0?[1-9]|1[0-2])\s*月$/;
+  const yearText = /^((?:19|20|21)\d{2})\s*年?$/;
+  const pickerLeaves = "button,td,th,span,div,a,li,strong,b,label,h2,h3,h4,[role=gridcell]";
+  const pickerText = el => cleanText(el.textContent, 24);
+  function readMonthRange(root) {
+    if (!root?.isConnected || !isVisible(root)) return null;
+    const inputs = Array.from(root.querySelectorAll("input:not([type=hidden])")).filter(isVisible);
+    if (inputs.length !== 2 || inputs.some(el => !["text","month","search"].includes(el.type))) return null;
+    const leaves = Array.from(root.querySelectorAll(pickerLeaves)).filter(el =>
+      !el.childElementCount && (monthText.test(pickerText(el)) || yearText.test(pickerText(el)) ||
+        /^(确定|确认|OK|Apply)$/i.test(pickerText(el))) && isVisible(el));
+    const headers = leaves.filter(el => yearText.test(pickerText(el)));
+    const cells = leaves.filter(el => monthText.test(pickerText(el)));
+    if (headers.length !== 2 || cells.length !== 24) return null;
+    const center = el => {
+      const r = el.getBoundingClientRect();
+      return { x:r.left + r.width/2, y:r.top + r.height/2 };
+    };
+    const a = center(headers[0]), b = center(headers[1]);
+    const horizontal = Math.abs(a.x - b.x) > Math.abs(a.y - b.y);
+    const axis = horizontal ? "x" : "y";
+    headers.sort((l,r) => center(l)[axis] - center(r)[axis]);
+    cells.sort((l,r) => center(l)[axis] - center(r)[axis]);
+    const years = headers.map(el => yearText.exec(pickerText(el))[1]);
+    const positions = horizontal ? ["左栏","右栏"] : ["上栏","下栏"];
+    const parts = new Map();
+    const clickable = el => el.closest("button,[role=button],[role=gridcell],[role=option],td,[onclick]") || el;
+    for (let i = 0; i < 2; i++) {
+      const grid = cells.slice(i*12, i*12+12);
+      const months = grid.map(el => Number(monthText.exec(pickerText(el))[1]));
+      if (new Set(months).size !== 12) return null;
+      for (const [j, leaf] of grid.entries()) {
+        const cell = clickable(leaf);
+        if (!root.contains(cell) || parts.has(cell)) return null;
+        const iso = years[i] + "-" + String(months[j]).padStart(2, "0");
+        const marked = [cell,leaf].some(el => el.matches('[aria-selected=true],[aria-pressed=true],[data-selected=true]') ||
+          /(?:^|[\s_-])(?:selected|range-start|range-end|start-date|end-date)(?:$|\s)/i.test(el.className));
+        parts.set(cell, { kind:"month", iso, position:positions[i], marked,
+          label:positions[i] + " " + iso + "（" + months[j] + "月）" });
+      }
+    }
+    inputs.sort((l,r) => {
+      const a = center(l), b = center(r);
+      return Math.abs(a.y-b.y) > 12 ? a.y-b.y : a.x-b.x;
+    });
+    inputs.forEach((el,i) => parts.set(el,{ kind:"endpoint", label:i ? "结束月份" : "起始月份" }));
+    const confirm = leaves.find(el => /^(确定|确认|OK|Apply)$/i.test(pickerText(el)));
+    if (confirm && root.contains(clickable(confirm))) {
+      parts.set(clickable(confirm), { kind:"confirm", label:"月份范围 · " + pickerText(confirm) });
+    }
+    return { root, parts, inputs, headers, layout:positions.map((p,i) => p + years[i] + "年").join("、") };
+  }
+
+  function openMonthRanges() {
+    const ranges = [];
+    if (!/12\s*月/.test(document.body?.textContent || "")) return ranges;
+    const checked = new Set();
+    for (const leaf of document.querySelectorAll(pickerLeaves)) {
+      if (leaf.childElementCount || !/^12\s*月$/.test(pickerText(leaf)) || !isVisible(leaf) ||
+          ranges.some(range => range.root.contains(leaf))) continue;
+      for (let root = leaf.parentElement; root && root !== document.body; root = root.parentElement) {
+        if (checked.has(root)) break;
+        checked.add(root);
+        if (!root.querySelector("input") || !isInViewport(root)) continue;
+        const range = readMonthRange(root);
+        if (range) { ranges.push(range); break; }
+      }
+    }
+    return ranges;
+  }
+
+  function currentMonthPart(el, id) {
+    const bound = monthBindings.get(id);
+    if (!bound) return null;
+    const range = readMonthRange(bound.root);
+    const part = range?.parts.get(el);
+    if (!part || part.label !== bound.label || range.layout !== bound.layout) {
+      throw Object.assign(new Error("日期弹层已刷新，请重新 read_page 并按年月匹配控件。"), {code:"STALE_ELEMENT"});
+    }
+    return { ...part, layout:range.layout };
+  }
+
   function buildSnapshot(args = {}) {
     const maxElements = Math.max(
       10,
@@ -1017,11 +1120,21 @@
     const heuristicSet = new Set();
     collectClickableHeuristics(found, heuristicSet);
     for (const el of heuristicSet) found.add(el);
+    const ranges = openMonthRanges();
+    const parts = new Map();
+    for (const range of ranges) {
+      for (const [el, part] of range.parts) {
+        for (const child of el.querySelectorAll("*")) found.delete(child);
+        found.add(el);
+        parts.set(el, { ...part, root:range.root, layout:range.layout });
+      }
+    }
 
     let candidates = Array.from(found);
     if (query) {
       candidates = candidates.filter((el) => {
         const haystack = [
+          parts.get(el)?.label || "",
           getElementName(el),
           getRole(el),
           el.tagName.toLowerCase(),
@@ -1036,6 +1149,7 @@
     }
 
     candidates.sort((a, b) => {
+      if (parts.has(a) !== parts.has(b)) return parts.has(a) ? -1 : 1;
       const aVisible = isInViewport(a) ? 0 : 1;
       const bVisible = isInViewport(b) ? 0 : 1;
       return aVisible - bVisible;
@@ -1043,6 +1157,7 @@
 
     const selected = candidates.slice(0, maxElements);
     elementMap.clear();
+    monthBindings.clear();
     snapshotSequence += 1;
 
     const elements = selected.map((el) => {
@@ -1053,7 +1168,17 @@
         elementIdByNode.set(el, id);
       }
       elementMap.set(id, el);
-      return describeElement(el, id, { heuristic: heuristicSet.has(el) });
+      const info = describeElement(el, id, { heuristic: heuristicSet.has(el) });
+      const item = parts.get(el);
+      if (item) {
+        monthBindings.set(id, item);
+        info.name = item.label;
+        info.month_part = item.kind;
+        if (item.marked) info.month_marked = true;
+        delete info.nearby_text;
+        delete info.suggested_strategies;
+      }
+      return info;
     });
 
     const pageText = includeText ? getPageText(maxText) : null;
@@ -1078,6 +1203,10 @@
       headings: getHeadings(),
       text: pageText,
       elements,
+      month_ranges: ranges.map(range => ({ layout:range.layout,
+        values:range.inputs.map(input => /^\d{4}[-/](?:0[1-9]|1[0-2])$/.test(input.value) ? input.value : ""),
+        marked:[...range.parts.values()].filter(part => part.marked).map(part => part.iso)
+      })),
       element_count: elements.length,
       total_elements: candidates.length,
       elements_truncated: candidates.length > elements.length,
@@ -1110,6 +1239,7 @@
       throw error;
     }
 
+    currentMonthPart(el, elementId);
     return { el, elementId };
   }
 
@@ -1558,7 +1688,110 @@
     return null;
   }
 
+  // Each preview belongs to one DOM node in this document. Keep the reference
+  // in the isolated world and consume the token before executing the action.
+  let preview = null;
+  function targetSignature(target, el) {
+    // Scrolling and focus are expected side effects of preparing the target.
+    const { rect, state, ...metadata } = target;
+    const { focused, ...values } = state;
+    return JSON.stringify([metadata, values, el.href, el.formAction, el.form?.action]);
+  }
+
+  function takePreview(binding, args, command) {
+    if (!binding?.approvalId) return () => {};
+    const saved = preview;
+    preview = null;
+    return () => {
+      const focused = command === "press_key";
+      const el = focused ? document.activeElement || document.body : saved?.el.deref();
+      if (binding.url !== location.href || binding.approvalId !== saved?.id ||
+          !el?.isConnected || el !== saved.el.deref() ||
+          (!focused && (String(args.element_id).trim() !== saved.elementId || elementMap.get(saved.elementId) !== el)) ||
+          targetSignature(describeTarget(el, saved.elementId), el) !== saved.signature) {
+        throw Object.assign(new Error("页面或目标控件已变化，操作已停止。"), { code: "TARGET_CHANGED" });
+      }
+    };
+  }
+
+  // Only preparation may scroll. Every subsequent check must observe the
+  // same document and node without moving the target or changing focus.
+  async function visualFrame(args) {
+    const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
+    const saved = preview;
+    const el = saved?.el.deref();
+    if (document.visibilityState !== "visible") fail("BACKGROUND", "目标标签页不可见。");
+    if (!el?.isConnected || saved.id !== args.approvalId || args.url !== location.href ||
+        !isVisible(el) ||
+        (saved.elementId ? elementMap.get(saved.elementId) !== el : document.activeElement !== el) ||
+        targetSignature(describeTarget(el, saved.elementId), el) !== saved.signature) {
+      fail("TARGET_CHANGED", "页面或控件已变化。");
+    }
+    if (el.matches('input[type="password" i], input[type="file" i], [autocomplete~="one-time-code" i], [autocomplete*="cc-" i]') ||
+        el.closest("iframe,frame,object,embed")) fail("PROTECTED", "此控件不适合截图。");
+    const view = window.visualViewport;
+    const viewport = { width: innerWidth, height: innerHeight, scrollX, scrollY };
+    if (view && (Math.abs(view.scale - 1) > 0.01 || view.offsetLeft || view.offsetTop)) {
+      fail("ZOOM", "请先恢复正常缩放。");
+    }
+    const rect = el.getBoundingClientRect();
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    const outside = x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
+    const clipped = rect.left < 0 || rect.top < 0 || rect.right > innerWidth || rect.bottom > innerHeight;
+    // A scroller can hide an element even when its box is inside the window.
+    const hit = !outside && el.getRootNode().elementFromPoint(x, y);
+    const covered = Boolean(!hit || !composedContains(el, hit) || findPointerBlocker(el));
+    const bound = monthBindings.get(saved.elementId);
+    const range = bound ? readMonthRange(bound.root) : covered && hit ?
+      openMonthRanges().find(picker => picker.root.contains(hit)) : null;
+    if (args.prepare && ((!range && (clipped || covered)) || (bound && clipped))) {
+      el.scrollIntoView({ block:"center", inline:"center", behavior:"instant" });
+      await sleep(120);
+      return visualFrame({ ...args, prepare:false });
+    }
+    if (outside) fail("OUT_OF_VIEW", "控件仍在可见区域外。");
+    if (covered && range && args.scope === "local") fail("PICKER_COVERED", "控件被月份弹层遮挡。");
+    if (covered && args.scope !== "viewport" && !(args.scope === "picker" && range)) {
+      fail("COVERED", "控件被遮挡。");
+    }
+    if (args.scope === "picker" && !range) fail("TARGET_CHANGED", "月份弹层已关闭。");
+    let picker;
+    if (range) {
+      // Restrict the local fallback to the calendar itself, not its wrapper
+      // (a portal may cover the entire viewport).
+      const boxes = [...range.headers, ...range.parts.keys()].map(node => node.getBoundingClientRect());
+      const left = Math.max(0, Math.min(...boxes.map(r => r.left)) - 3);
+      const top = Math.max(0, Math.min(...boxes.map(r => r.top)) - 3);
+      const right = Math.min(innerWidth, Math.max(...boxes.map(r => r.right)) + 3);
+      const bottom = Math.min(innerHeight, Math.max(...boxes.map(r => r.bottom)) + 3);
+      picker = { x:left, y:top, width:right-left, height:bottom-top, layout:range.layout,
+        clipped:boxes.some(r => r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) };
+      if (args.scope === "picker" && (picker.width > 1150 || picker.height > 760 ||
+          picker.width < 2 || picker.height < 2)) fail("OUT_OF_VIEW", "月份弹层超出范围。");
+    }
+    const box = r => ({ x:r.x, y:r.y, width:r.width, height:r.height });
+    const masks = [];
+    const selector = "input,textarea,select,[contenteditable],[role=textbox],iframe,frame,object,embed,[data-private]";
+    const visit = root => {
+      for (const field of root.querySelectorAll(selector)) {
+        if (field === el && field instanceof HTMLInputElement && !field.value && !field.hasAttribute("data-private")) continue;
+        const area = field.getBoundingClientRect();
+        if (area.width && area.height && area.right >= 0 && area.bottom >= 0 &&
+            area.x < innerWidth && area.y < innerHeight) {
+          const sensitive = field.matches('input[type="password" i], input[type="file" i], [autocomplete*="password" i], [autocomplete~="one-time-code" i], [autocomplete*="cc-" i], [data-private]');
+          masks.push({ ...box(area), sensitive });
+        }
+      }
+      for (const child of root.querySelectorAll("*")) {
+        if (child.shadowRoot) visit(child.shadowRoot);
+      }
+    };
+    visit(document);
+    return { viewport, rect:box(rect), masks, documentId, picker, contextOnly:covered };
+  }
+
   const commands = {
+    visual_frame: visualFrame,
     ping() {
       return {
         title: document.title,
@@ -1648,8 +1881,19 @@
         throw new Error("找不到可检查的目标元素。");
       }
 
+      const target = describeTarget(el, elementId);
+      if (args.forApproval) {
+        preview = {
+          id: crypto.getRandomValues(new Uint32Array(4)).join("-"),
+          el: new WeakRef(el), elementId, signature: targetSignature(target, el)
+        };
+      }
       return {
-        target: describeTarget(el, elementId),
+        ...(args.forApproval ? {
+          approvalId: preview.id, documentId,
+          visualId: elementId || elementIdByNode.get(el) || ""
+        } : {}),
+        target,
         page: {
           title: cleanText(document.title, 240),
           url: location.href
@@ -1667,12 +1911,21 @@
         throw new Error(`元素「${getElementName(el)}」当前被禁用，无法点击。`);
       }
 
-      const name = getElementName(el);
+      const datePart = currentMonthPart(el, elementId);
+      const name = datePart?.label || getElementName(el);
       const role =
         getRole(el) === "element" && !isInteractive(el)
           ? "clickable"
           : getRole(el);
       await bringIntoView(el);
+      if (datePart) {
+        const r = el.getBoundingClientRect();
+        if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) {
+          el.scrollIntoView({ block:"center", inline:"center", behavior:"instant" });
+          await sleep(120);
+          args.recheck();
+        }
+      }
 
       const blocker = findPointerBlocker(el);
       if (blocker) {
@@ -1683,12 +1936,23 @@
       }
 
       const control = describeControl(el);
-      const strategies = getClickStrategies(el);
+      const strategies = datePart ? ["pointer"] : getClickStrategies(el);
       // Prepare focus before measuring state so a focus ring/tabindex change is
       // not mistaken for a successful click. Let MutationObserver callbacks
       // flush before taking the baseline.
-      makeFocusable(el);
+      // Focusing a grid cell can blur the editor and destroy its popup.
+      if (!datePart) makeFocusable(el);
       await sleep(50);
+      args.recheck();
+      let clickTarget = el;
+      if (datePart) {
+        currentMonthPart(el, elementId);
+        const r = el.getBoundingClientRect();
+        clickTarget = el.getRootNode().elementFromPoint(r.left+r.width/2, r.top+r.height/2);
+        if (!clickTarget || !composedContains(el, clickTarget)) {
+          throw Object.assign(new Error("月份控件被遮挡或在屏幕外，未点击。请扩大网页可见区域并重读弹层。"), {code:"TARGET_CHANGED"});
+        }
+      }
       const before = clickStateDigest(el);
       const attempts = [];
       let changed = false;
@@ -1696,7 +1960,7 @@
 
       for (const strategy of strategies) {
         try {
-          runClickStrategy(el, strategy);
+          runClickStrategy(clickTarget, strategy);
         } catch (error) {
           attempts.push({
             strategy,
@@ -1710,6 +1974,9 @@
         const after = clickStateDigest(el);
         const didChange = after !== before;
         attempts.push({ strategy, changed: didChange });
+        // A confirmed submission may finish asynchronously. Never dispatch
+        // multiple activations based on a single user approval.
+        if (args.singleActivation && !didChange) break;
         if (didChange) {
           changed = true;
           usedStrategy = strategy;
@@ -1742,6 +2009,9 @@
 
     async type_text(args) {
       const { el, elementId } = resolveElement(args.element_id);
+      if (currentMonthPart(el, elementId)?.kind === "endpoint") {
+        throw Object.assign(new Error("双栏月份选择器共用编辑状态，未输入。请按年月点击月份格并读回两个端点。"), {code:"MONTH_RANGE"});
+      }
       const text = String(args.text ?? "");
       const clear = args.clear !== false;
 
@@ -1763,6 +2033,7 @@
 
       await bringIntoView(el);
 
+      args.recheck();
       const blocker = findPointerBlocker(el);
       if (blocker) {
         throw new Error(
@@ -1772,6 +2043,13 @@
 
       flashTarget(el);
       el.focus({ preventScroll: true });
+      if (!el.isContentEditable) {
+        await sleep(40);
+        if (!el.isConnected || el.getRootNode().activeElement !== el) {
+          throw Object.assign(new Error("输入焦点已跳转，未写入。请重新读取当前控件。"), {code:"TARGET_CHANGED"});
+        }
+        args.recheck();
+      }
 
       if (el.isContentEditable) {
         const selection = window.getSelection();
@@ -1835,7 +2113,7 @@
       const verified =
         normalizeValue(actual) === normalizeValue(text) ||
         normalizeValue(actual).includes(normalizeValue(text).slice(0, 80));
-      const submitted = Boolean(args.submit) ? pressEnter(el) : false;
+      const submitted = Boolean(args.submit) && verified && el.isConnected ? pressEnter(el) : false;
 
       return {
         ok: true,
@@ -1871,6 +2149,7 @@
         }
 
         await bringIntoView(el);
+        args.recheck();
         const blocker = findPointerBlocker(el);
         if (blocker) {
           throw new Error(
@@ -1926,6 +2205,7 @@
       }
 
       await bringIntoView(menu);
+      args.recheck();
       const blocker = findPointerBlocker(menu);
       if (blocker) {
         throw new Error(
@@ -2144,7 +2424,10 @@
     }
 
     try {
-      const result = await commands[command](message.args || {});
+      const args = message.args || {};
+      const recheck = takePreview(message.binding, args, command);
+      recheck();
+      const result = await commands[command]({ ...args, recheck, singleActivation: message.binding?.confirmed });
       return { ok: true, ...result };
     } catch (error) {
       return {

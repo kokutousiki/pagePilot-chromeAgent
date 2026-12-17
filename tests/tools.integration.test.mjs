@@ -186,12 +186,18 @@ test("verified episode becomes reusable workflow memory", async () => {
   const after = await tools.execute("check_task", {});
   assert.equal(after.detail.passed, true);
   assert.equal(after.detail.passedCount, 2);
+  assert.deepEqual(after.detail.evidence.newlySatisfied, [1,2]);
+  assert.equal(after.detail.evidence.actions, 3);
 
   // The trace is frozen at the moment the contract passed: later clicks are
   // not part of the learned procedure.
   const frozenLength = tools.getTrace().length;
   await tools.execute("click_element", { element_id: "e3" });
   assert.equal(tools.getTrace().length, frozenLength);
+  assert.equal(tools.contractVerified, false);
+  assert.equal(await tools.learnFromTrace(), null);
+  const rechecked = await tools.execute("check_task", {});
+  assert.equal(rechecked.detail.passed, true);
 
   const learned = await tools.learnFromTrace();
   assert.ok(learned);
@@ -248,4 +254,25 @@ test("learning is refused without a passed contract", async () => {
   const learned = await tools.learnFromTrace();
   assert.equal(learned, null);
   assert.equal(stored.length, 1);
+});
+
+test("an already satisfied initial condition is reported as an observation, never a new submission", async () => {
+  const tools = new BrowserTools();
+  submitted = true;
+  const defined = await tools.execute("define_task", {
+    goal: "确认提交",
+    checks: [{ type: "text_present", value: "申请已提交" }]
+  });
+  assert.equal(defined.detail.baseline.passed, true);
+  for (let i = 0; i < 2; i++) {
+    const checked = await tools.execute("check_task", {});
+    assert.equal(checked.detail.stateSatisfied, true);
+    assert.equal(checked.detail.passed, false);
+    assert.equal(checked.detail.evidence.observationOnly, true);
+    assert.equal(await tools.learnFromTrace(), null);
+    await tools.execute("type_text", {element_id: "e1", text:"test"});
+  }
+  tools.resetEpisode();
+  assert.equal(tools.getContract(), null);
+  assert.equal(tools.getTrace().length, 0);
 });

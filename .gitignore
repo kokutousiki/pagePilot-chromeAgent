@@ -1,4 +1,6 @@
 node_modules/
+/.tmp/
+/benchmarks/browsergym/.tmp/
 *.zip
 .DS_Store
 Thumbs.db

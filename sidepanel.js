@@ -1,7 +1,11 @@
 import { BrowserAgent, trimMessageForStorage } from "./lib/agent.js";
+import { memoryProfile, messagesForStorage, normalizeMemoryMode } from "./lib/memory.js";
+import { setupWorkbench } from "./lib/workbench.js";
+import { downloadText } from "./lib/research.js";
 import { testConnection } from "./lib/api.js";
 import {
   DEFAULT_SETTINGS,
+  SITE_RULES_KEY,
   PROVIDERS,
   clearChat,
   isConfigured,
@@ -13,6 +17,7 @@ import {
   modelLabel,
   normalizeSettings,
   saveChat,
+  saveMemoryMode,
   saveCustomSkills,
   saveSettings,
   saveSiteRules,
@@ -28,6 +33,7 @@ import {
   assessToolGate,
   getSiteRule,
   normalizeApprovalMode,
+  originFromUrl,
   setSiteRule,
   siteFromUrl,
   targetSiteFromTool
@@ -40,7 +46,8 @@ import {
   mergeSkills,
   parseSkillPack
 } from "./lib/skills.js";
-import { BrowserTools, TOOL_META } from "./lib/tools.js";
+import { BrowserTools, TOOL_META, formatControlCard } from "./lib/tools.js";
+import { createVisualInspector, visualSettings, visionDestination } from "./lib/vision.js";
 import { formatWorkflowDetail } from "./lib/workflows.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -146,6 +153,8 @@ const state = {
   pageContext: null,
   currentSite: "",
   siteDialogSite: "",
+  siteDialogOrigin: "",
+  initialSiteRules: {},
   draftSiteRules: {},
   draftProvider: DEFAULT_SETTINGS.provider,
   draftApprovalMode: DEFAULT_SETTINGS.approvalMode,
@@ -207,6 +216,27 @@ const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
 
 const LOCAL_COMMANDS = [
   {
+    token: "memory",
+    label: "上下文记忆",
+    desc: "切换记忆模式或为当前会话添加置顶备注",
+    icon: "book",
+    action: "memory"
+  },
+  {
+    token: "research",
+    label: "多页对比",
+    desc: "预览多个网页，整理带来源的报告",
+    icon: "tabs",
+    action: "research"
+  },
+  {
+    token: "templates",
+    label: "任务模板",
+    desc: "选择常用指令或创建本机模板",
+    icon: "book",
+    action: "templates"
+  },
+  {
     token: "new",
     label: "新对话",
     desc: "清空当前会话，开始新任务",
@@ -262,12 +292,31 @@ const SKILL_COMMAND_ALIASES = {
   social_publish: "social"
 };
 
+const visualInspector = createVisualInspector();
 const agent = new BrowserAgent({
   settings: state.settings,
   tools,
   emit: handleAgentEvent,
   guard: requestToolApproval,
   messages: []
+});
+
+function insertDraft(prompt) {
+  els.input.value = [els.input.value.trimEnd(), prompt].filter(Boolean).join("\n\n");
+  hideCommandMenu();
+  autoResizeInput();
+  updateSendState();
+  els.input.focus({ preventScroll: true });
+  els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+}
+
+const openWorkbench = setupWorkbench({
+  settings: () => state.settings,
+  insertDraft,
+  openWorkflows: () => openSkillsDialog(true),
+  openSettings,
+  isBusy: () => state.running,
+  toast
 });
 
 function uid(prefix) {
@@ -430,6 +479,7 @@ function renderAssistantBody(event) {
 
   body.replaceChildren(renderMarkdown(event.text || ""));
   body.classList.toggle("is-streaming", Boolean(event.streaming));
+  node.querySelector(".desk-export").hidden = Boolean(event.streaming || !event.text?.trim());
 }
 
 function createAssistantNode(event) {
@@ -454,6 +504,14 @@ function createAssistantNode(event) {
   model.className = "model-tag";
   model.textContent = event.model || state.settings.model || "";
   name.append(label, model);
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "desk-link desk-export";
+  save.textContent = "导出 .md";
+  save.title = "将此回答保存为 Markdown";
+  save.hidden = Boolean(event.streaming || !event.text?.trim());
+  save.onclick = () => downloadText(event.text, "PagePilot-answer.md");
+  name.append(save);
 
   const body = document.createElement("div");
   body.className = "assistant-body";
@@ -481,6 +539,13 @@ function createToolStatusIcon(status) {
 
 function toolRawText(event) {
   const parts = [];
+  const evidence = event.detail?.evidence;
+  if (event.name === "check_task" && evidence?.source === "page_snapshot") {
+    parts.push("页面回读 · " + evidence.site + "\n初始满足 " + (evidence.initial?.passedCount ?? "未知") +
+      " 项，当前满足 " + event.detail.passedCount + "/" + event.detail.total +
+      " 项，期间执行 " + evidence.actions + " 次操作。" +
+      (evidence.observationOnly ? "只能确认现状。" : "仅核对页面，未独立核验服务端。"));
+  }
   if (event.args && Object.keys(event.args).length) {
     parts.push(`参数\n${JSON.stringify(event.args, null, 2)}`);
   }
@@ -555,7 +620,7 @@ function renderApprovalArea(node, event) {
   title.append(createIcon("lock", "icon"));
   const titleText = document.createElement("span");
   titleText.textContent =
-    approval.level === "site" ? "此网站需要操作确认" : "此操作需要你的确认";
+    approval.level === "site" ? "此网站需要操作确认" : "请确认网页操作";
   title.append(titleText);
 
   const reason = document.createElement("p");
@@ -1190,24 +1255,6 @@ function attachmentMetadata() {
   }));
 }
 
-function messagesForStorage(messages) {
-  return messages.map((message) => {
-    if (!Array.isArray(message.content)) return message;
-    let imageNumber = 0;
-    const content = message.content.map((part) => {
-      if (part?.type === "image_url") {
-        imageNumber += 1;
-        return {
-          type: "text",
-          text: `[图片附件 ${imageNumber} 已从本地历史中省略]`
-        };
-      }
-      return part;
-    });
-    return { ...message, content };
-  });
-}
-
 /* ------------------------------------------------------------------ */
 /* Slash commands                                                      */
 /* ------------------------------------------------------------------ */
@@ -1358,6 +1405,9 @@ function moveCommandSelection(delta) {
 
 function executeLocalAction(action) {
   switch (action) {
+    case "memory":
+      openMemory();
+      return;
     case "new": {
       if (state.running) {
         toast("当前任务仍在执行，请先停止。");
@@ -1372,8 +1422,10 @@ function executeLocalAction(action) {
     case "skills":
       openSkillsDialog();
       return;
+    case "research":
+    case "templates":
     case "workflows":
-      openSkillsDialog();
+      openWorkbench(action);
       return;
     case "settings":
       openSettings();
@@ -1443,7 +1495,7 @@ function findToolEvent(round, callId) {
  * when the configured policy requires it. The actual click/type is kept in the
  * content script and only runs after this resolves with allowed=true.
  */
-async function requestToolApproval({ callId, name, args, round }) {
+async function requestToolApproval({ callId, name, args, round, signal }) {
   if (state.stopping) {
     return {
       allowed: false,
@@ -1452,11 +1504,9 @@ async function requestToolApproval({ callId, name, args, round }) {
     };
   }
 
-  let context = null;
-  try {
-    context = await tools.getPageContext();
-  } catch {
-    context = state.pageContext;
+  const context = await tools.getPageContext().catch(() => null);
+  if (!context && (PAGE_TOOLS.has(name) || MUTATING_TOOLS.has(name))) {
+    return { allowed: false, blocked: true, reason: "无法确认当前标签页，任务已停止。" };
   }
 
   if (state.stopping) {
@@ -1469,29 +1519,50 @@ async function requestToolApproval({ callId, name, args, round }) {
 
   const currentSite = siteFromUrl(context?.url || "");
   const mode = normalizeApprovalMode(state.settings.approvalMode);
-  const currentRule = getSiteRule(state.siteRules, currentSite);
-  const targetSite = targetSiteFromTool(name, args);
-  const targetRule = targetSite ? getSiteRule(state.siteRules, targetSite) : "allow";
+  const siteRules = await loadSiteRules();
+  const currentRule = getSiteRule(siteRules, context?.url || currentSite);
+  let targetSite = targetSiteFromTool(name, args);
+  const targetRule = targetSite ? getSiteRule(siteRules, targetSite) : "allow";
   const mutating = MUTATING_TOOLS.has(name);
   const pageBound = PAGE_TOOLS.has(name);
 
   const blockPossible =
     (pageBound && currentSite && currentRule === "block") ||
     (targetSite && targetRule === "block");
-  const gatePossible =
-    mutating &&
-    (currentRule === "ask" ||
-      targetRule === "ask" ||
-      mode === "all" ||
-      mode === "sensitive");
-
-  if (!blockPossible && !gatePossible) {
+  // Another side panel may have changed the screenshot mode since this
+  // window opened. Use the saved choice for this observation only.
+  const targeted = ["click_element", "type_text", "select_option", "press_key"].includes(name);
+  const visionConfig = !blockPossible && (targeted || name === "inspect_control")
+    ? await loadSettings() : null;
+  const inspection = name === "inspect_control" && visionConfig?.visionAssist;
+  if (!blockPossible && !mutating && !inspection) {
     return { allowed: true };
   }
 
   let preview = null;
-  if (["click_element", "type_text", "select_option"].includes(name)) {
+  const needsTarget = inspection || targeted;
+  if (needsTarget && !blockPossible) {
     preview = await tools.previewAction(name, args);
+    targetSite = targetSiteFromTool(name, args, preview);
+    if (["STALE_ELEMENT","ELEMENT_NOT_VISIBLE"].includes(preview?.code)) {
+      return { allowed:true, observation:{
+        ok:false, summary:"控件已失效 · 未执行操作",
+        modelText:"页面重绘或控件已失效，原操作未执行。请 read_page 获取新编号，按最新控件信息重新判断。禁止猜编号或照截图坐标点击。",
+        detail:{code:preview.code, actionExecuted:false}
+      }};
+    }
+    if (name === "type_text" && preview?.target?.month_part?.kind === "endpoint" &&
+        preview.tabId === context?.tabId && preview.page?.url === context?.url) {
+      return { allowed:true, observation:{
+        ok:false, summary:"双栏月份选择器 · 未直接写入",
+        modelText:"原操作未执行。双栏月份输入可能写错端点。请 read_page 核对完整年月，逐次点击月份格，每次重读。确认前检查两个端点。",
+        detail:{code:"MONTH_RANGE", actionExecuted:false}
+      }};
+    }
+    if (inspection && !preview?.approvalId) return { allowed: true };
+    if (!preview?.approvalId || preview.tabId !== context?.tabId || preview.page?.url !== context?.url) {
+      return { allowed: false, blocked: true, reason: "无法复核当前控件，请刷新页面信息后重试。" };
+    }
   }
 
   if (state.stopping) {
@@ -1506,8 +1577,9 @@ async function requestToolApproval({ callId, name, args, round }) {
     tool: name,
     args,
     site: currentSite,
+    pageUrl: context?.url || "",
     preview,
-    siteRules: state.siteRules,
+    siteRules,
     approvalMode: mode
   });
 
@@ -1520,8 +1592,47 @@ async function requestToolApproval({ callId, name, args, round }) {
     };
   }
 
+  if (preview && (name !== "press_key" || /^(Enter|Space|Spacebar)$/.test(String(args.key || "").trim()))) {
+    const visual = await visualInspector.inspect({
+      context, preview, settings:visionConfig, signal, requested:inspection && args.visual === true,
+      onStatus:text => showActivity(text, "第 " + round + " 步")
+    });
+    if (visual?.stop) return { allowed:false, cancelled:true, reason:"已停止控件辨别和当前任务。" };
+    if (visual && (!visual.cached || inspection || visual.contextOnly)) {
+      const id = preview.visualId;
+      const source = visual.manual ? "手动标注" : visual.scope === "viewport" ? "网页全屏重试" :
+        visual.scope === "picker" ? "月份弹层重试" : visual.automatic ? "自动截图辨别" : "截图辨别";
+      const failure = visual.code?.startsWith("MODEL_") ? "已截图，辨别失败" :
+        visual.unavailable ? "未能截图" : "已跳过截图";
+      const status = failure + (visual.reason ? " · " + visual.reason : "");
+      const result = visual.unavailable
+        ? status + "。请重新读取页面，不要盲点。"
+        : visual.skip ? status + "。请依据页面信息判断，不确定时询问用户。"
+        : source + "（仅观察，可能有误）" + JSON.stringify(visual.label) +
+          (visual.layout ? "\n页面读取的年份布局为" + visual.layout + "。请按完整年月重新 read_page 核实。" : "") +
+          (visual.clipped ? "\n日期弹层有部分在可见区域外，截图不能证明画面外的状态。" : "") +
+          (visual.contextOnly ? "\n原控件被遮挡，仅识别前景，不能据此操作被遮挡的控件。请重新 read_page。" : "");
+      return { allowed:true, observation:{
+        ok: !visual.unavailable,
+        summary: id + " · " + (visual.unavailable || visual.skip ? status :
+          source + " · " + truncate(visual.label, 80)) + (inspection ? "" : " · 未执行操作"),
+        modelText: (inspection ? "" : "原操作未执行。先结合以下观察重新判断。\n") +
+          (visual.unavailable ? "" : formatControlCard(preview.target) + "\n") + result,
+        detail:{ element_id:id, visual:result, code:visual.code, scope:visual.scope, actionExecuted:false }
+      }};
+    }
+  }
+
+  const binding = { tabId: context?.tabId, url: context?.url, approvalId: preview?.approvalId };
   if (!assessment.required) {
-    return { allowed: true };
+    if (assessment.fullAccess) {
+      const latestRules = await loadSiteRules();
+      if (getSiteRule(latestRules, context.url) !== "full") {
+        return { allowed: false, blocked: true, reason: "完全访问权限已发生变化，操作已停止。" };
+      }
+      binding.confirmed = true;
+    }
+    return { allowed: true, binding };
   }
 
   const event = findToolEvent(round, callId);
@@ -1535,6 +1646,8 @@ async function requestToolApproval({ callId, name, args, round }) {
   const key = approvalKey(round, callId);
   const approval = {
     ...assessment,
+    detail: [currentSite, targetSite || argumentSummary(name, args),
+      name === "type_text" && args.submit ? "输入后提交" : ""].filter(Boolean).join(" · "),
     key,
     callId,
     round
@@ -1566,7 +1679,15 @@ async function requestToolApproval({ callId, name, args, round }) {
   if (state.running) {
     showActivity("继续执行…", `第 ${state.currentRound} 步`);
   }
-  return decision;
+  if (!decision.allowed) return decision;
+  const rules = await loadSiteRules();
+  const latest = await tools.getPageContext().catch(() => null);
+  if (state.stopping || latest?.tabId !== binding.tabId || latest?.url !== binding.url ||
+      getSiteRule(rules, currentSite) === "block" ||
+      (targetSite && getSiteRule(rules, targetSite) === "block")) {
+    return { allowed: false, blocked: true, reason: "确认期间页面或权限已变化，本次操作已取消。" };
+  }
+  return { ...decision, binding: { ...binding, confirmed: true } };
 }
 
 async function handleApprovalDecision(key, choice) {
@@ -1578,14 +1699,16 @@ async function handleApprovalDecision(key, choice) {
   let allowed = choice !== "deny";
   let reason = "";
 
-  if (choice === "allow-site" && pending.assessment.site) {
-    state.siteRules = setSiteRule(
-      state.siteRules,
-      pending.assessment.site,
-      "allow"
-    );
-    updateSitePolicyIndicator();
-    saveSiteRules(state.siteRules).catch(() => {});
+  if (choice === "allow-site" && pending.assessment.allowSite && pending.assessment.site) {
+    try {
+      const latest = await loadSiteRules();
+      if (getSiteRule(latest, pending.assessment.site) === "ask") {
+        state.siteRules = await saveSiteRules(setSiteRule(latest, pending.assessment.site, "allow"));
+        updateSitePolicyIndicator();
+      }
+    } catch {
+      toast("未能保存网站权限，本次仅允许一次。");
+    }
   }
 
   if (!allowed) {
@@ -1605,7 +1728,7 @@ async function handleApprovalDecision(key, choice) {
   els.activity.classList.remove("is-waiting");
   if (state.running) {
     showActivity(
-      allowed ? "继续执行…" : "正在根据你的拒绝调整…",
+      allowed ? "正在复核操作目标…" : "已拒绝，正在停止…",
       `第 ${state.currentRound} 步`
     );
   }
@@ -1695,8 +1818,8 @@ function handleAgentEvent(type, payload = {}) {
     }
 
     case "assistant-done": {
-      const event = state.currentAssistantEventId
-        ? state.events.find((item) => item.id === state.currentAssistantEventId)
+      const event = state.currentAssistantEventId || payload.text?.trim()
+        ? ensureAssistantEvent(payload.round || state.currentRound)
         : null;
       if (event) {
         event.text = payload.text || event.text || "";
@@ -1937,6 +2060,7 @@ async function sendMessage() {
 
   addEvent(userEvent, { scroll: true });
   setRunning(true);
+  visualInspector.reset();
   agent.setSettings(state.settings);
   state.currentRound = 1;
   state.stopping = false;
@@ -1970,13 +2094,16 @@ function startNewChat() {
   }
 
   if (
-    state.events.length > 0 &&
+    (state.events.length > 0 || agent.memoryNote) &&
     !window.confirm("开始新对话？当前对话会从本机清除。")
   ) {
     return;
   }
 
   agent.setMessages([]);
+  agent.memoryNote = "";
+  updateMemoryLabel();
+  tools.resetEpisode();
   state.events = [];
   state.currentAssistantEventId = null;
   state.currentRound = 0;
@@ -2007,9 +2134,10 @@ function updateSitePolicyIndicator(context = state.pageContext) {
   const site = siteFromUrl(context?.url || "");
   state.currentSite = site;
   const accessible = context?.accessible !== false;
-  const rule = getSiteRule(state.siteRules, site);
+  const rule = getSiteRule(state.siteRules, context?.url || site);
 
-  els.btnSitePolicy.classList.remove("is-ask", "is-block");
+  els.btnSitePolicy.classList.remove("is-ask", "is-block", "is-full");
+  els.btnSitePolicy.setAttribute("aria-label", "网站权限 · " + SITE_POLICIES[rule].label);
   if (!site || !accessible) {
     els.btnSitePolicy.disabled = true;
     els.btnSitePolicy.title = site
@@ -2021,6 +2149,7 @@ function updateSitePolicyIndicator(context = state.pageContext) {
   els.btnSitePolicy.disabled = false;
   els.btnSitePolicy.title = `网站权限：${SITE_POLICIES[rule].label} · ${site}`;
   if (rule === "ask") els.btnSitePolicy.classList.add("is-ask");
+  if (rule === "full") els.btnSitePolicy.classList.add("is-full");
   if (rule === "block") els.btnSitePolicy.classList.add("is-block");
 }
 
@@ -2118,7 +2247,7 @@ function renderSiteRulesList() {
     domain.title = site;
 
     const badge = document.createElement("span");
-    badge.className = `site-rule-badge${rule === "block" ? " is-block" : ""}`;
+    badge.className = "site-rule-badge is-" + rule;
     badge.textContent = SITE_POLICIES[rule]?.label || rule;
 
     const remove = document.createElement("button");
@@ -2134,8 +2263,8 @@ function renderSiteRulesList() {
   }
 }
 
-function openSitePolicy() {
-  const context = state.pageContext;
+async function openSitePolicy() {
+  const context = await tools.getPageContext().catch(() => null);
   const site = siteFromUrl(context?.url || "");
   if (!site || context?.accessible === false) {
     toast("当前页面不支持网站权限设置，请切换到普通网页。");
@@ -2143,11 +2272,16 @@ function openSitePolicy() {
   }
 
   state.siteDialogSite = site;
+  state.siteDialogOrigin = originFromUrl(context.url);
+  state.siteRules = await loadSiteRules();
+  state.initialSiteRules = { ...state.siteRules };
   state.draftSiteRules = { ...state.siteRules };
+  $("#fullOrigin").textContent = state.siteDialogOrigin;
+  $("#sitePolicyError").hidden = true;
   els.sitePolicyDomain.textContent = site;
   els.sitePolicyUrl.textContent = formatUrl(context.url);
 
-  const currentRule = getSiteRule(state.draftSiteRules, site);
+  const currentRule = getSiteRule(state.draftSiteRules, state.siteDialogOrigin);
   const input = els.sitePolicyOptions.querySelector(
     `input[name="sitePolicy"][value="${currentRule}"]`
   );
@@ -2171,15 +2305,31 @@ async function saveSitePolicy(event) {
   const rule = selected?.value || "allow";
 
   try {
+    const context = await tools.getPageContext();
+    if (originFromUrl(context.url) !== state.siteDialogOrigin || !context.accessible) {
+      throw new Error("当前页面已改变，请关闭后重新打开网站权限。");
+    }
+    const latest = await loadSiteRules();
+    const keys = new Set([...Object.keys(latest), ...Object.keys(state.initialSiteRules)]);
+    if ([...keys].some(key => latest[key] !== state.initialSiteRules[key])) {
+      throw new Error("其他窗口已更新权限，请关闭后重新打开。");
+    }
+    if (rule === "full" && getSiteRule(latest, state.siteDialogOrigin) !== "full") {
+      const replaced = latest[state.siteDialogSite]
+        ? "这会移除 " + state.siteDialogSite + " 原有的域名规则。\n" : "";
+      if (!window.confirm(replaced + "对 " + state.siteDialogOrigin +
+          " 开启完全访问？\n此来源的提交、发送、删除和支付等操作都将跳过插件确认。")) return;
+    }
     const saved = await saveSiteRules(
-      setSiteRule(state.draftSiteRules, state.siteDialogSite, rule)
+      setSiteRule(state.draftSiteRules, state.siteDialogOrigin, rule)
     );
     state.siteRules = saved;
     updateSitePolicyIndicator();
     closeSitePolicy();
     toast(`已更新 ${state.siteDialogSite} 的网站权限。`);
   } catch (error) {
-    toast(`保存网站权限失败：${error?.message || error}`);
+    $("#sitePolicyError").textContent = error?.message || "保存网站权限失败。";
+    $("#sitePolicyError").hidden = false;
   }
 }
 
@@ -2301,10 +2451,15 @@ function clearPageInsight() {
   renderPageInsight();
 }
 
-function openSkillsDialog() {
+function openSkillsDialog(focusWorkflows = false) {
   renderSkillsList();
   renderWorkflowList();
   if (!els.skillsDialog.open) els.skillsDialog.showModal();
+  const scroller = els.workflowList.closest(".dialog-scroll");
+  scroller.scrollTop = 0;
+  if (focusWorkflows === true) {
+    els.workflowList.closest(".workflow-section").scrollIntoView({ block: "start" });
+  }
 }
 
 function closeSkillsDialog() {
@@ -2396,6 +2551,69 @@ function renderSkillsList() {
   }
 }
 
+function workflowComposer(workflow) {
+  const form = document.createElement("form");
+  form.className = "workflow-compose";
+  const variables = workflow.slots.filter(slot => !slot.secret && slot.name !== "secret");
+  workflow.steps.forEach((step, index) => {
+    if (step.action === "select_option" && step.option_slot) {
+      variables.push({
+        name: "option_step_" + (index + 1),
+        label: "第 " + (index + 1) + " 步选项 · " + (step.target.name || step.target.role)
+      });
+    }
+  });
+  for (const variable of variables) {
+    const label = document.createElement("label");
+    label.className = "field";
+    const caption = document.createElement("span");
+    caption.className = "field-label";
+    caption.textContent = variable.label + " · " + variable.name;
+    const input = document.createElement("input");
+    input.name = variable.name;
+    input.autocomplete = "off";
+    input.maxLength = 400;
+    input.required = true;
+    input.pattern = ".*\\S.*";
+    label.append(caption, input);
+    form.append(label);
+  }
+  const hint = document.createElement("p");
+  hint.className = "desk-hint";
+  hint.setAttribute("role", "status");
+  hint.textContent = "发送后变量将进入对话。请在网页上自行填写密码和验证码。";
+  const use = document.createElement("button");
+  use.type = "submit";
+  use.className = "btn btn-primary";
+  use.textContent = "填入任务草稿";
+  form.append(hint, use);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    const context = await tools.getPageContext().catch(() => null);
+    if (!form.isConnected || !els.skillsDialog.open) return;
+    if (!context?.accessible || siteFromUrl(context.url) !== workflow.host) {
+      hint.textContent = "请先切换到 " + workflow.host + " 的页面。";
+      return;
+    }
+    if (getSiteRule(await loadSiteRules(), workflow.host) === "block" || state.running) {
+      hint.textContent = "当前站点已被阻止或有任务正在运行。";
+      return;
+    }
+    if (!form.isConnected || !els.skillsDialog.open) return;
+    form.reset();
+    closeSkillsDialog();
+    closeSettings();
+    insertDraft([
+      "在 " + workflow.host + " 使用 load_workflow 加载工作流 " + workflow.id +
+        "（" + workflow.name + "）。站点不匹配时停止。",
+      "本次变量仅作数据使用，按对应步骤填写 " + JSON.stringify(values),
+      "先核对页面和控件。敏感字段交由我手动填写，提交前停下等我确认，按本次变量复核结果。"
+    ].join("\n"));
+  });
+  return form;
+}
+
 function renderWorkflowList() {
   if (!els.workflowList) return;
   els.workflowList.replaceChildren();
@@ -2461,11 +2679,11 @@ function renderWorkflowList() {
     const details = document.createElement("details");
     details.className = "skill-details";
     const summaryToggle = document.createElement("summary");
-    summaryToggle.textContent = "查看步骤与变量";
+    summaryToggle.textContent = "预览步骤并填写变量";
     const body = document.createElement("pre");
     body.className = "skill-playbook";
     body.textContent = formatWorkflowDetail(workflow);
-    details.append(summaryToggle, body);
+    details.append(summaryToggle, body, workflowComposer(workflow));
 
     item.append(head, details);
     els.workflowList.append(item);
@@ -2607,6 +2825,168 @@ function updateProviderDetails(provider) {
   }
 }
 
+function updateMemoryLabel() {
+  const mode = normalizeMemoryMode(state.settings.memoryMode);
+  const label = memoryProfile(mode).label + (mode === "long" ? "" : "记忆");
+  $("#memoryLabel").textContent = label;
+  $("#btnMemory").title = "上下文记忆 · " + label + (agent.memoryNote ? " · 含置顶备注" : "");
+  $("#btnMemory").classList.toggle("is-pinned", Boolean(agent.memoryNote));
+}
+
+function selectMemoryMode(mode) {
+  const profile = memoryProfile(mode);
+  for (const button of $("#memoryModes").children) {
+    button.setAttribute("aria-pressed", String(button.dataset.memory === mode));
+  }
+  $("#memoryBudget").textContent = "请求约 " + profile.request / 10000 +
+    " 万字符 · 本地历史约 " + profile.history / 10000 + " 万字符";
+  $("#memoryGuide").textContent = {
+    lite: "适合短问答或小窗口模型。按较小预算节选旧记录，保存后无法恢复被裁掉的内容。",
+    smart: "优先保留最初目标、历史问答与最近操作。空间不足时先省略较早的网页快照。",
+    long: "适合支持大上下文的模型。保留更多历史，长对话可能增加费用或超过模型限制。"
+  }[mode];
+  const history = messagesForStorage(agent.getMessages());
+  const turns = history.filter(m => m.role === "user").length;
+  $("#memoryStats").textContent = "当前历史 " + turns + " 轮，约 " +
+    Math.max(0, JSON.stringify(history).length - 2).toLocaleString() + " 字符。字符数与模型 token 数不同。";
+}
+
+function updateNoteCount() {
+  $("#memoryCount").textContent = $("#memoryNote").value.length + " / 2,000";
+}
+
+function openMemory() {
+  if (state.running) return toast("请先停止或等待当前任务完成。");
+  $("#memoryError").hidden = true;
+  $("#memoryNote").value = agent.memoryNote;
+  updateNoteCount();
+  selectMemoryMode(normalizeMemoryMode(state.settings.memoryMode));
+  $("#memoryDialog").showModal();
+}
+
+async function handleSaveMemory(event) {
+  event.preventDefault();
+  const mode = $("#memoryModes [aria-pressed=true]").dataset.memory;
+  const note = $("#memoryNote").value.trim();
+  const previous = agent.memoryNote;
+  $("#saveMemory").disabled = true;
+  try {
+    state.settings.memoryMode = await saveMemoryMode(mode);
+    agent.setSettings(state.settings);
+    agent.memoryNote = note;
+    await saveChatNow();
+    agent.setMessages(agent.getMessages());
+    updateMemoryLabel();
+    $("#memoryDialog").close();
+    toast("已保存记忆设置。");
+  } catch (error) {
+    agent.memoryNote = previous;
+    updateMemoryLabel();
+    $("#memoryError").textContent = "未能完整保存记忆设置。请检查浏览器存储空间后重试。";
+    $("#memoryError").hidden = false;
+  } finally {
+    $("#saveMemory").disabled = false;
+  }
+}
+
+function renderVisionTrigger(mode) {
+  const active = $("#inputVisionAssist").checked;
+  $("#visionTriggerPanel").hidden = !active;
+  $("#visionTriggers").dataset.selected = mode;
+  for (const item of $("#visionTriggers").children) {
+    item.setAttribute("aria-pressed", String(item.dataset.trigger === mode));
+  }
+  $("#visionTriggerHint").textContent = {
+    manual: "先询问是否截图。点击「截取并预览」后才会在本机截图，发送前再确认。",
+    preview: "自动在本机截取控件附近画面。每次发送给视觉模型前由你确认。",
+    auto: "仅对勾选网站自动发图，不弹截图确认。局部信息不足时可扩大到月份弹层。网页全屏重试需要单独勾选，可能包含更多隐私信息并增加费用。网页操作仍按权限确认。"
+  }[mode];
+  $("#visionAutoPanel").hidden = mode !== "auto";
+}
+
+function populateVisionSites(settings) {
+  const list = $("#visionAutoSites");
+  list.replaceChildren();
+  const context = state.pageContext;
+  const origin = context?.accessible ? originFromUrl(context.url) : "";
+  const current = getSiteRule(state.siteRules, origin) === "block" ? "" : origin;
+  const savedSites = settings.visionAutoSites || [];
+  const sites = new Set([current, ...savedSites].filter(Boolean));
+  for (const site of sites) {
+    const row = document.createElement("label");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = site;
+    checkbox.checked = savedSites.includes(site);
+    const text = document.createElement("span");
+    text.textContent = (site === current ? "当前网站 · " : "") + site;
+    row.append(checkbox, text);
+    list.append(row);
+    const extra = document.createElement("label");
+    extra.className = "vision-viewport";
+    const wide = document.createElement("input");
+    wide.type = "checkbox";
+    wide.dataset.viewport = site;
+    wide.checked = settings.visionViewportSites?.includes(site) || false;
+    const update = () => {
+      if (!checkbox.checked) wide.checked = false;
+      wide.disabled = !checkbox.checked || (site !== current && !wide.checked);
+    };
+    checkbox.onchange = update;
+    update();
+    extra.append(wide, "局部辨别失败时，自动发送网页可见区全屏截图重试一次");
+    list.append(extra);
+  }
+  $("#visionAutoHint").textContent = current ?
+    "仅匹配相同协议、主机和端口。未勾选网站时不截图。取消勾选并保存即可撤销，完全访问不会自动授权发图。" :
+    "请在允许访问的普通网页打开设置，添加该网站。已授权的网站可以在此取消勾选。";
+  renderVisionTrigger(settings.visionTrigger || "preview");
+}
+
+async function confirmVisionSites(settings) {
+  if (!settings.visionAssist || settings.visionTrigger !== "auto") {
+    settings.visionAutoSites = [];
+    settings.visionViewportSites = [];
+    settings.visionAutoTarget = "";
+    return true;
+  }
+  const sites = settings.visionAutoSites;
+  const saved = await loadSettings();
+  if (saved.visionAutoTarget !== state.settings.visionAutoTarget ||
+      JSON.stringify(saved.visionViewportSites) !== JSON.stringify(state.settings.visionViewportSites) ||
+      JSON.stringify(saved.visionAutoSites) !== JSON.stringify(state.settings.visionAutoSites)) {
+    throw new Error("其他窗口已修改截图权限，请重新打开侧栏后再设置。");
+  }
+  if (!sites.length) {
+    settings.visionAutoTarget = "";
+    return true;
+  }
+  const wide = settings.visionViewportSites;
+  const added = sites.filter(site => !saved.visionAutoSites.includes(site) ||
+    (wide.includes(site) && !saved.visionViewportSites.includes(site)));
+  if (added.length) {
+    const context = await tools.getPageContext();
+    const rules = await loadSiteRules();
+    if (!context.accessible || added.length !== 1 || originFromUrl(context.url) !== added[0] ||
+        getSiteRule(rules, context.url) === "block") {
+      throw new Error("当前网站或访问权限有变化，请重新打开设置。");
+    }
+  }
+  let target;
+  try {
+    target = visualSettings(settings);
+    settings.visionAutoTarget = visionDestination(settings);
+  } catch {
+    throw new Error("自动辨别需要安全的视觉接口，请使用 HTTPS 或本机地址。");
+  }
+  if (!added.length && saved.visionAutoTarget === settings.visionAutoTarget &&
+      saved.visionAssist && saved.visionTrigger === "auto") return true;
+  return window.confirm("允许以下网站自动发送控件和日期弹层截图？\n" + sites.join("\n") +
+    (wide.length ? "\n\n以下网站还可在局部辨别失败时发送整个网页可见区一次（不含桌面）。图片可能含简历、聊天等个人信息，遮盖无法保证完整。\n" + wide.join("\n") : "") +
+    "\n\n接收方为 " + new URL(target.baseUrl).origin + " · " + target.model +
+    "。遇到未知控件时将跳过截图预览，图片可能包含隐私信息，模型调用可能产生费用。识别文字会返回主模型。网页操作仍按原权限确认。");
+}
+
 function populateSettingsForm() {
   const settings = state.settings;
   state.draftProvider = settings.provider;
@@ -2619,6 +2999,11 @@ function populateSettingsForm() {
   els.inputMaxSteps.value = String(settings.maxSteps);
   els.inputTemperature.value = String(settings.temperature);
   els.inputSendImages.checked = Boolean(settings.sendImages);
+  $("#inputVisionAssist").checked = settings.visionAssist !== false;
+  populateVisionSites(settings);
+  $("#inputVisionModel").value = settings.visionModel || "";
+  $("#inputVisionBaseUrl").value = settings.visionBaseUrl || "";
+  $("#inputVisionApiKey").value = settings.visionApiKey || "";
   if (els.inputLearnWorkflows) {
     els.inputLearnWorkflows.checked = settings.learnWorkflows !== false;
   }
@@ -2672,7 +3057,15 @@ function readSettingsForm() {
     maxSteps: els.inputMaxSteps.value,
     temperature: els.inputTemperature.value,
     approvalMode: state.draftApprovalMode,
+    memoryMode: state.settings.memoryMode,
     sendImages: els.inputSendImages.checked,
+    visionAssist: $("#inputVisionAssist").checked,
+    visionTrigger: $("#visionTriggers").dataset.selected,
+    visionAutoSites: [...$("#visionAutoSites").querySelectorAll("input:checked:not([data-viewport])")].map(box => box.value),
+    visionViewportSites: [...$("#visionAutoSites").querySelectorAll("input[data-viewport]:checked")].map(box => box.dataset.viewport),
+    visionModel: $("#inputVisionModel").value,
+    visionBaseUrl: $("#inputVisionBaseUrl").value,
+    visionApiKey: $("#inputVisionApiKey").value,
     learnWorkflows: els.inputLearnWorkflows
       ? els.inputLearnWorkflows.checked
       : true
@@ -2688,6 +3081,18 @@ function showTestResult(message, type) {
 async function handleSaveSettings(event) {
   event.preventDefault();
   const nextSettings = readSettingsForm();
+  if (nextSettings.visionAssist && nextSettings.visionBaseUrl) {
+    try {
+      visualSettings(nextSettings);
+    } catch {
+      showTestResult("视觉接口请使用 HTTPS 或本机地址，密钥请单独填写。", "error");
+      return;
+    }
+  }
+  if (nextSettings.visionApiKey && !nextSettings.visionBaseUrl) {
+    showTestResult("请填写独立视觉接口地址，或清空独立密钥。", "error");
+    return;
+  }
   const error = validateSettings(nextSettings);
   if (error) {
     showTestResult(error, "error");
@@ -2696,12 +3101,17 @@ async function handleSaveSettings(event) {
 
   els.btnSave.disabled = true;
   try {
+    if (!(await confirmVisionSites(nextSettings))) return;
     const saved = await saveSettings(nextSettings);
     state.settings = saved;
     agent.setSettings(saved);
     updateSettingsUi();
     closeSettings();
-    toast(isConfigured(saved) ? "模型已连接。" : "设置已保存。");
+    if (saved.visionAssist && saved.visionTrigger === "auto" && !saved.visionAutoSites.length) {
+      toast("已保存自动辨别，勾选并授权网站后才会截图。");
+    } else {
+      toast(isConfigured(saved) ? "模型已连接。" : "设置已保存。");
+    }
     els.input.focus({ preventScroll: true });
   } catch (error) {
     showTestResult(`保存失败：${error?.message || error}`, "error");
@@ -2760,7 +3170,8 @@ async function saveChatNow() {
     state.saveTimer = null;
   }
 
-  const events = state.events.slice(-180).map((event) => {
+  const profile = memoryProfile(state.settings.memoryMode);
+  const events = state.events.slice(-profile.events).map((event) => {
     if (event.type === "assistant") {
       return { ...event, streaming: false };
     }
@@ -2780,10 +3191,21 @@ async function saveChatNow() {
     return event;
   });
 
+  // Tool detail payloads can dwarf the model history. Cap the UI transcript
+  // separately so the extended modes fit in local extension storage.
+  let available = 1400000;
+  const kept = [];
+  for (const event of events.reverse()) {
+    const size = JSON.stringify(event).length;
+    if (size > available) continue;
+    kept.push(event);
+    available -= size;
+  }
   await saveChat({
-    events,
+    events: kept.reverse(),
+    memoryNote: agent.memoryNote,
     messages: trimMessageForStorage(
-      messagesForStorage(agent.getMessages())
+      agent.getMessages(), profile.history
     )
   });
 }
@@ -2825,12 +3247,12 @@ async function restoreChat() {
       return event;
     });
 
-  if (!events.length) return;
-
-  renderRestoredEvents(events);
+  agent.memoryNote = chat.memoryNote || "";
   if (Array.isArray(chat.messages)) {
     agent.setMessages(chat.messages);
   }
+  if (!events.length) return;
+  renderRestoredEvents(events);
   setWelcomeVisible(false);
 }
 
@@ -2982,6 +3404,26 @@ function bindEvents() {
     refreshPageContext({ spin: true, toastOnFinish: true })
   );
   els.btnSitePolicy.addEventListener("click", openSitePolicy);
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !changes[SITE_RULES_KEY]) return;
+    loadSiteRules().then(rules => {
+      state.siteRules = rules;
+      updateSitePolicyIndicator();
+    }).catch(() => {});
+  });
+  $("#btnMemory").onclick = openMemory;
+  $("#closeMemory").onclick = $("#cancelMemory").onclick = () => $("#memoryDialog").close();
+  $("#memoryDialog").onclose = () => { $("#memoryNote").value = ""; };
+  $("#memoryModes").onclick = event => {
+    if (event.target.dataset.memory) selectMemoryMode(event.target.dataset.memory);
+  };
+  $("#memoryNote").oninput = updateNoteCount;
+  $("#clearMemoryNote").onclick = () => {
+    $("#memoryNote").value = "";
+    updateNoteCount();
+    $("#memoryNote").focus();
+  };
+  $("#memoryForm").onsubmit = handleSaveMemory;
   els.btnInsightSkills.addEventListener("click", openSkillsDialog);
   els.btnOpenSkills.addEventListener("click", () => {
     closeSettings();
@@ -3022,6 +3464,15 @@ function bindEvents() {
     const button = event.target.closest("[data-provider]");
     if (button) selectProvider(button.dataset.provider);
   });
+  $("#inputVisionBaseUrl").addEventListener("input", () => {
+    if ($("#inputVisionBaseUrl").value.trim() !== state.settings.visionBaseUrl) {
+      $("#inputVisionApiKey").value = "";
+    }
+  });
+  $("#visionTriggers").onclick = event => {
+    if (event.target.dataset.trigger) renderVisionTrigger(event.target.dataset.trigger);
+  };
+  $("#inputVisionAssist").onchange = () => renderVisionTrigger($("#visionTriggers").dataset.selected);
 
   els.approvalTabs.addEventListener("click", (event) => {
     const button = event.target.closest("[data-approval-mode]");
@@ -3067,7 +3518,7 @@ function bindEvents() {
     const site = remove.dataset.siteRemove;
     delete state.draftSiteRules[site];
     renderSiteRulesList();
-    if (site === state.siteDialogSite) {
+    if (site === state.siteDialogSite || site === state.siteDialogOrigin) {
       const allow = els.sitePolicyOptions.querySelector(
         'input[name="sitePolicy"][value="allow"]'
       );
@@ -3171,6 +3622,7 @@ async function init() {
   updateSendState();
 
   await restoreChat();
+  updateMemoryLabel();
   await refreshPageContext();
   updateSettingsUi();
   updateSendState();
